@@ -1,0 +1,417 @@
+// Package ansi provides terminal-column-aware string operations: visible width,
+// truncation, wrapping, ANSI-preserving column slicing, overlay line compositing,
+// and inline cursor-marker extraction.
+package ansi
+
+import (
+	"encoding/base64"
+	"strings"
+
+	xansi "github.com/charmbracelet/x/ansi"
+)
+
+const (
+	// SegmentReset closes active SGR attributes and OSC 8 hyperlinks at the end
+	// of every rendered line so styles never leak across rows or overlay edges.
+	SegmentReset = "\x1b[0m\x1b]8;;\x07"
+
+	// CursorMarker is a zero-width APC sequence emitted by focused input
+	// components immediately before their visual cursor. The renderer locates
+	// and strips it to position the terminal's hardware cursor (critical for IME).
+	CursorMarker = "\x1b_tui:c\x07"
+
+	// FakeCursorStart and FakeCursorEnd wrap a cursor cell so the renderer can
+	// either draw it in reverse video or hide it when the hardware cursor is active.
+	FakeCursorStart = "\x1b_tui:fc\x07"
+	FakeCursorEnd   = "\x1b_tui:/fc\x07"
+)
+
+// CursorPosition is a zero-based viewport coordinate extracted from CursorMarker.
+type CursorPosition struct {
+	Row int
+	Col int
+}
+
+// RenderFakeCursor wraps text in fake-cursor markers.
+func RenderFakeCursor(text string) string {
+	return FakeCursorStart + text + FakeCursorEnd
+}
+
+// StripMarkers removes internal cursor and fake-cursor APC markers.
+func StripMarkers(s string) string {
+	if !strings.Contains(s, "\x1b_tui:") {
+		return s
+	}
+	s = strings.ReplaceAll(s, CursorMarker, "")
+	s = strings.ReplaceAll(s, FakeCursorStart, "")
+	s = strings.ReplaceAll(s, FakeCursorEnd, "")
+	return s
+}
+
+// Width returns the terminal cell width of s, ignoring ANSI sequences
+// and internal cursor markers.
+func Width(s string) int {
+	if s == "" {
+		return 0
+	}
+	return xansi.StringWidth(StripMarkers(s))
+}
+
+// Strip removes all ANSI escape sequences and internal markers from s.
+func Strip(s string) string {
+	return xansi.Strip(StripMarkers(s))
+}
+
+// Truncate truncates s to at most maxWidth visible columns, appending tail when
+// truncation occurs.
+func Truncate(s string, maxWidth int, tail string) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if Width(s) <= maxWidth {
+		return s
+	}
+	return xansi.Truncate(s, maxWidth, tail)
+}
+
+// Slice extracts the visible column range [startCol, endCol) from s while
+// preserving active ANSI SGR/hyperlink sequences and replacing split wide
+// graphemes at startCol with spaces so column alignment never shifts.
+func Slice(s string, startCol, endCol int) string {
+	if endCol <= startCol || s == "" {
+		return ""
+	}
+	if startCol < 0 {
+		startCol = 0
+	}
+
+	var b strings.Builder
+	var activeSGR []string
+	var state byte
+	col := 0
+	emitted := false
+	rest := s
+
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+
+		if w == 0 {
+			// Preserve CursorMarker within [startCol, endCol] so overlays and
+			// boxes keep IME cursor positions intact until ExtractCursor runs.
+			if seq == CursorMarker {
+				if col >= startCol && col <= endCol {
+					b.WriteString(seq)
+				}
+				continue
+			}
+			if seq == FakeCursorStart || seq == FakeCursorEnd {
+				continue
+			}
+			// Track active SGR/OSC sequences before startCol so styles carry in.
+			if col < startCol {
+				if isSGRReset(seq) {
+					activeSGR = activeSGR[:0]
+				} else if isStyleSeq(seq) {
+					activeSGR = append(activeSGR, seq)
+				}
+			} else if col < endCol {
+				if !emitted && len(activeSGR) > 0 {
+					for _, st := range activeSGR {
+						b.WriteString(st)
+					}
+					activeSGR = activeSGR[:0]
+				}
+				b.WriteString(seq)
+			}
+			continue
+		}
+
+		nextCol := col + w
+		// Completely before startCol.
+		if nextCol <= startCol {
+			col = nextCol
+			continue
+		}
+		// Starts at or after endCol: done.
+		if col >= endCol {
+			break
+		}
+
+		if !emitted && len(activeSGR) > 0 {
+			for _, st := range activeSGR {
+				b.WriteString(st)
+			}
+			activeSGR = activeSGR[:0]
+		}
+		emitted = true
+
+		// Wide grapheme straddling startCol: pad its visible right portion with spaces.
+		if col < startCol {
+			pad := min(nextCol, endCol) - startCol
+			if pad > 0 {
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+			col = nextCol
+			continue
+		}
+
+		// Wide grapheme straddling endCol: omit it so we never exceed endCol.
+		if nextCol > endCol {
+			break
+		}
+
+		b.WriteString(seq)
+		col = nextCol
+	}
+
+	return b.String()
+}
+
+func isSGRReset(seq string) bool {
+	return seq == "\x1b[0m" || seq == "\x1b[m"
+}
+
+func isStyleSeq(seq string) bool {
+	if len(seq) < 3 || seq[0] != '\x1b' {
+		return false
+	}
+	if seq[1] == '[' && seq[len(seq)-1] == 'm' {
+		return true
+	}
+	return strings.HasPrefix(seq, "\x1b]8;")
+}
+
+// Wrap wraps s into lines of at most width visible columns, preserving ANSI styles
+// across wrapped lines.
+func Wrap(s string, width int) []string {
+	if width <= 0 {
+		return []string{""}
+	}
+	if s == "" {
+		return []string{""}
+	}
+	wrapped := xansi.Wrap(s, width, "")
+	lines := strings.Split(wrapped, "\n")
+	for i, line := range lines {
+		if Width(line) > width {
+			lines[i] = xansi.Hardwrap(line, width, true)
+		}
+	}
+	if len(lines) == 1 && !strings.Contains(lines[0], "\n") {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		out = append(out, strings.Split(l, "\n")...)
+	}
+	return out
+}
+
+// PadRight pads s with spaces on the right so its visible width equals width.
+// If s is already wider than width, it is truncated to width.
+func PadRight(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	w := Width(s)
+	if w > width {
+		s = Slice(s, 0, width)
+		w = Width(s)
+	}
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+// Composite splices overlayLine onto baseLine starting at startCol with
+// width overlayWidth inside a totalWidth-column row.
+//
+// Styles and hyperlinks are reset on both boundaries of the overlay so neither
+// layer bleeds attributes into the other. Wide CJK/emoji cells split at either
+// edge are padded with spaces so column alignment stays exact.
+func Composite(baseLine, overlayLine string, startCol, overlayWidth, totalWidth int) string {
+	if totalWidth <= 0 {
+		return ""
+	}
+	if overlayWidth <= 0 || startCol >= totalWidth {
+		return PadRight(baseLine, totalWidth)
+	}
+	if startCol < 0 {
+		// Clip the left portion of the overlay that sits off-screen.
+		clipLeft := -startCol
+		overlayLine = Slice(overlayLine, clipLeft, overlayWidth)
+		overlayWidth -= clipLeft
+		startCol = 0
+	}
+	if startCol+overlayWidth > totalWidth {
+		overlayWidth = totalWidth - startCol
+	}
+	if overlayWidth <= 0 {
+		return PadRight(baseLine, totalWidth)
+	}
+
+	before := Slice(baseLine, 0, startCol)
+	beforeW := Width(before)
+	beforePad := max(0, startCol-beforeW)
+
+	overlay := Slice(overlayLine, 0, overlayWidth)
+	overlayW := Width(overlay)
+	overlayPad := max(0, overlayWidth-overlayW)
+
+	afterStart := startCol + overlayWidth
+	after := Slice(baseLine, afterStart, totalWidth)
+	afterW := Width(after)
+	afterTarget := max(0, totalWidth-afterStart)
+	afterPad := max(0, afterTarget-afterW)
+
+	var b strings.Builder
+	b.Grow(len(before) + len(overlay) + len(after) + beforePad + overlayPad + afterPad + 2*len(SegmentReset))
+	b.WriteString(before)
+	if beforePad > 0 {
+		b.WriteString(strings.Repeat(" ", beforePad))
+	}
+	b.WriteString(SegmentReset)
+	b.WriteString(overlay)
+	if overlayPad > 0 {
+		b.WriteString(strings.Repeat(" ", overlayPad))
+	}
+	b.WriteString(SegmentReset)
+	b.WriteString(after)
+	if afterPad > 0 {
+		b.WriteString(strings.Repeat(" ", afterPad))
+	}
+	res := b.String()
+	if Width(res) > totalWidth {
+		return Slice(res, 0, totalWidth)
+	}
+	return res
+}
+
+// Highlight applies an SGR prefix (such as reverse video or a selection
+// background) to visible columns [startCol, endCol) of line while preserving
+// styles outside the highlighted range.
+func Highlight(line string, startCol, endCol int, stylePrefix string) string {
+	totalW := Width(line)
+	if totalW == 0 || endCol <= startCol || startCol >= totalW || stylePrefix == "" {
+		return line
+	}
+	if startCol < 0 {
+		startCol = 0
+	}
+	if endCol > totalW {
+		endCol = totalW
+	}
+	if endCol <= startCol {
+		return line
+	}
+	before := Slice(line, 0, startCol)
+	middle := Strip(Slice(line, startCol, endCol))
+	after := Slice(line, endCol, totalW)
+
+	var b strings.Builder
+	b.Grow(len(line) + len(stylePrefix) + 2*len(SegmentReset))
+	b.WriteString(before)
+	b.WriteString(SegmentReset)
+	b.WriteString(stylePrefix)
+	b.WriteString(middle)
+	b.WriteString(SegmentReset)
+	b.WriteString(after)
+	return b.String()
+}
+
+// OSC52 encodes text into an OSC 52 terminal clipboard write sequence.
+func OSC52(text string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(text))
+	return "\x1b]52;c;" + encoded + "\x07"
+}
+
+// ResolveFakeCursors replaces FakeCursorStart..FakeCursorEnd markers with reverse
+// video, or strips reverse video directly after CursorMarker when hardwareCursor
+// is enabled (since the terminal itself draws the cursor at that cell).
+func ResolveFakeCursors(lines []string, hardwareCursor bool) []string {
+	changed := false
+	for _, l := range lines {
+		if strings.Contains(l, FakeCursorStart) {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = ResolveFakeCursorLine(l, hardwareCursor)
+	}
+	return out
+}
+
+// ResolveFakeCursorLine resolves fake cursor markers on a single line.
+func ResolveFakeCursorLine(line string, hardwareCursor bool) string {
+	if !strings.Contains(line, FakeCursorStart) {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	rest := line
+	for {
+		idx := strings.Index(rest, FakeCursorStart)
+		if idx < 0 {
+			b.WriteString(rest)
+			break
+		}
+		prefix := rest[:idx]
+		b.WriteString(prefix)
+		afterStart := rest[idx+len(FakeCursorStart):]
+		endIdx := strings.Index(afterStart, FakeCursorEnd)
+		if endIdx < 0 {
+			b.WriteString(afterStart)
+			break
+		}
+		cell := afterStart[:endIdx]
+		if hardwareCursor && strings.HasSuffix(prefix, CursorMarker) {
+			b.WriteString(cell)
+		} else {
+			b.WriteString("\x1b[7m")
+			b.WriteString(cell)
+			b.WriteString("\x1b[27m")
+		}
+		rest = afterStart[endIdx+len(FakeCursorEnd):]
+	}
+	return b.String()
+}
+
+// ExtractCursor scans the bottom viewportHeight lines for CursorMarker, strips
+// every occurrence from the returned lines, and reports the viewport-relative
+// position of the last marker found (or nil if none).
+func ExtractCursor(lines []string, viewportHeight int) ([]string, *CursorPosition) {
+	if len(lines) == 0 {
+		return lines, nil
+	}
+	start := 0
+	if viewportHeight > 0 && len(lines) > viewportHeight {
+		start = len(lines) - viewportHeight
+	}
+	var pos *CursorPosition
+	var out []string
+	for i := start; i < len(lines); i++ {
+		idx := strings.Index(lines[i], CursorMarker)
+		if idx < 0 {
+			continue
+		}
+		if out == nil {
+			out = make([]string, len(lines))
+			copy(out, lines)
+		}
+		col := Width(lines[i][:idx])
+		pos = &CursorPosition{Row: i - start, Col: col}
+		out[i] = strings.ReplaceAll(lines[i], CursorMarker, "")
+	}
+	if out == nil {
+		return lines, nil
+	}
+	return out, pos
+}
