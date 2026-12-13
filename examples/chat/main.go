@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/genai-io/tui-go"
+	"github.com/genai-io/tui-go/ansi"
 	"github.com/genai-io/tui-go/term"
 	"github.com/genai-io/tui-go/theme"
 	"github.com/genai-io/tui-go/widget"
@@ -69,14 +70,12 @@ func main() {
 			editor.SetText("")
 
 			doc.Add(widget.NewThemedText(func(th *theme.Theme) string {
-				return th.Style().Fg(th.Focus).Bold().Render("❯ ") + th.Fg(th.TextBright, trimmed)
+				return ansi.PromptStartMarker + th.Style().Fg(th.Focus).Bold().Render("❯ ") + th.Fg(th.TextBright, trimmed)
 			}, 1, 0))
 			doc.Add(widget.NewSpacer(1))
 
-			// Simulate an async streaming assistant reply from a background goroutine.
-			reply := widget.NewThemedText(func(th *theme.Theme) string {
-				return th.Fg(th.Muted, "● ")
-			}, 1, 0)
+			// Simulate an async streaming Markdown reply from a background goroutine.
+			reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
 			doc.Add(reply)
 			doc.Add(widget.NewSpacer(1))
 			transcript.ScrollToEnd()
@@ -86,13 +85,14 @@ func main() {
 			app.RequestRender()
 
 			go func(prompt string) {
-				words := strings.Fields(fmt.Sprintf(
-					"Received %q. Notice how tui-go streams updates via app.Post(), caches unchanged messages, supports CJK 宽字符排版, and composites overlays without clearing the transcript.",
+				full := fmt.Sprintf(
+					"Received **%s**.\n\n- Line-based diff + `DEC 2026` sync output\n- CJK 宽字符排版 & [OSC 8 links](https://github.com/genai-io/tui-go)\n\n| Feature | Status |\n| --- | --- |\n| Flex Layout | Ready |\n| Overlays + IME | Ready |",
 					prompt,
-				))
+				)
+				chunks := strings.Split(full, " ")
 				var acc strings.Builder
-				for i, w := range words {
-					time.Sleep(45 * time.Millisecond)
+				for i, w := range chunks {
+					time.Sleep(35 * time.Millisecond)
 					if i > 0 {
 						acc.WriteByte(' ')
 					}
@@ -100,7 +100,7 @@ func main() {
 					snapshot := acc.String()
 					app.Post(func() {
 						spinner.Tick()
-						reply.SetText("● " + snapshot)
+						reply.SetText(snapshot)
 						app.RequestRender()
 					})
 				}

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -9,10 +10,12 @@ import (
 )
 
 // fullscreenRenderer implements ModeFullscreen (?1049h) with line-based
-// differential rendering, synchronized output (DEC 2026), and O(viewport)
-// scroll-only FrameCache reuse.
+// differential rendering, synchronized output (DEC 2026), reusable frame write
+// buffers, and O(viewport) scroll-only FrameCache reuse.
 type fullscreenRenderer struct {
 	prevScreen   []string
+	nextScreen   []string // double-buffered row slice reused across frames
+	frameBuf     bytes.Buffer
 	prevWidth    int
 	prevHeight   int
 	lastFrame    *LayoutFrame
@@ -96,8 +99,20 @@ func (r *fullscreenRenderer) render(
 
 	frame := RenderLayoutFrame(ctx, root, w, h, reusable)
 
-	// 1. Resolve fake cursors before search/overlay/selection compositing.
-	screen := ansi.ResolveFakeCursors(frame.Lines, opts.hardwareCursor)
+	// 1. Strip OSC 133 prompt markers (zero-alloc when absent) & resolve fake cursors.
+	screen := frame.Lines
+	for i, l := range screen {
+		if strings.HasPrefix(l, "\x1b]133;") {
+			cp := make([]string, len(screen))
+			copy(cp, screen)
+			for j := i; j < len(cp); j++ {
+				cp[j], _ = ansi.StripPromptMarkers(cp[j])
+			}
+			screen = cp
+			break
+		}
+	}
+	screen = ansi.ResolveFakeCursors(screen, opts.hardwareCursor)
 
 	// 2. Apply fullscreen in-page search highlights and floating search bar.
 	screen = applySearchHighlights(screen, frame, opts.search, ctx.ThemeOrDefault())
@@ -120,48 +135,52 @@ func (r *fullscreenRenderer) render(
 	// 5. Locate and strip CursorMarker for hardware cursor / IME positioning.
 	screen, cursorPos := ansi.ExtractCursor(screen, h)
 
-	// 4. Enforce width clamp & append SegmentReset to each finalized row.
-	finalLines := make([]string, h)
+	// 6. Enforce width clamp & append SegmentReset into double-buffered slice.
+	if cap(r.nextScreen) < h {
+		r.nextScreen = make([]string, h)
+	} else {
+		r.nextScreen = r.nextScreen[:h]
+	}
 	for i := 0; i < h; i++ {
 		line := screen[i]
 		if ansi.Width(line) > w {
 			line = ansi.Slice(line, 0, w)
 		}
-		finalLines[i] = line + ansi.SegmentReset
+		r.nextScreen[i] = line + ansi.SegmentReset
 	}
 
 	fullRedraw := len(r.prevScreen) == 0 || r.prevWidth != w || r.prevHeight != h
 
-	var out strings.Builder
-	out.WriteString(seqBeginSyncOutput)
+	r.frameBuf.Reset()
+	r.frameBuf.WriteString(seqBeginSyncOutput)
 	if fullRedraw {
 		r.fullRedraws++
-		out.WriteString("\x1b[2J")
+		r.frameBuf.WriteString("\x1b[2J")
 	}
 
 	// Line-based differential emit: unchanged rows are skipped in O(1).
 	for row := 0; row < h; row++ {
-		if !fullRedraw && row < len(r.prevScreen) && finalLines[row] == r.prevScreen[row] {
+		if !fullRedraw && row < len(r.prevScreen) && r.nextScreen[row] == r.prevScreen[row] {
 			continue
 		}
-		fmt.Fprintf(&out, "\x1b[%d;1H\x1b[2K%s", row+1, finalLines[row])
+		fmt.Fprintf(&r.frameBuf, "\x1b[%d;1H\x1b[2K%s", row+1, r.nextScreen[row])
 	}
 
 	if cursorPos != nil {
-		fmt.Fprintf(&out, "\x1b[%d;%dH", cursorPos.Row+1, min(w, cursorPos.Col+1))
+		fmt.Fprintf(&r.frameBuf, "\x1b[%d;%dH", cursorPos.Row+1, min(w, cursorPos.Col+1))
 		if opts.hardwareCursor {
-			out.WriteString(seqShowCursor)
+			r.frameBuf.WriteString(seqShowCursor)
 		} else {
-			out.WriteString(seqHideCursor)
+			r.frameBuf.WriteString(seqHideCursor)
 		}
 	} else {
-		out.WriteString(seqHideCursor)
+		r.frameBuf.WriteString(seqHideCursor)
 	}
-	out.WriteString(seqEndSyncOutput)
+	r.frameBuf.WriteString(seqEndSyncOutput)
 
-	_, _ = t.Write([]byte(out.String()))
+	_, _ = t.Write(r.frameBuf.Bytes())
 
-	r.prevScreen = finalLines
+	r.prevScreen, r.nextScreen = r.nextScreen, r.prevScreen
 	r.prevWidth = w
 	r.prevHeight = h
 	r.lastFrame = frame

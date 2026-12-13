@@ -24,7 +24,23 @@ const (
 	// either draw it in reverse video or hide it when the hardware cursor is active.
 	FakeCursorStart = "\x1b_tui:fc\x07"
 	FakeCursorEnd   = "\x1b_tui:/fc\x07"
+
+	// PromptStartMarker is an OSC 133;A marker components may prepend to the
+	// first line of a user prompt so fullscreen prompt navigation can jump
+	// between prompts. The renderer strips it before writing to the terminal.
+	PromptStartMarker = "\x1b]133;A\x07"
 )
+
+// isPlainASCII reports whether s contains only printable 1-column ASCII bytes
+// (0x20..0x7e), allowing zero-allocation fast paths for width and slicing.
+func isPlainASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 // CursorPosition is a zero-based viewport coordinate extracted from CursorMarker.
 type CursorPosition struct {
@@ -54,11 +70,17 @@ func Width(s string) int {
 	if s == "" {
 		return 0
 	}
+	if isPlainASCII(s) {
+		return len(s)
+	}
 	return xansi.StringWidth(StripMarkers(s))
 }
 
 // Strip removes all ANSI escape sequences and internal markers from s.
 func Strip(s string) string {
+	if s == "" || isPlainASCII(s) {
+		return s
+	}
 	return xansi.Strip(StripMarkers(s))
 }
 
@@ -67,6 +89,16 @@ func Strip(s string) string {
 func Truncate(s string, maxWidth int, tail string) string {
 	if maxWidth <= 0 {
 		return ""
+	}
+	if isPlainASCII(s) {
+		if len(s) <= maxWidth {
+			return s
+		}
+		tailW := Width(tail)
+		if tailW >= maxWidth {
+			return Slice(tail, 0, maxWidth)
+		}
+		return s[:maxWidth-tailW] + tail
 	}
 	if Width(s) <= maxWidth {
 		return s
@@ -83,6 +115,15 @@ func Slice(s string, startCol, endCol int) string {
 	}
 	if startCol < 0 {
 		startCol = 0
+	}
+	if isPlainASCII(s) {
+		if startCol >= len(s) {
+			return ""
+		}
+		if endCol > len(s) {
+			endCol = len(s)
+		}
+		return s[startCol:endCol]
 	}
 
 	var b strings.Builder
@@ -326,6 +367,89 @@ func Highlight(line string, startCol, endCol int, stylePrefix string) string {
 func OSC52(text string) string {
 	encoded := base64.StdEncoding.EncodeToString([]byte(text))
 	return "\x1b]52;c;" + encoded + "\x07"
+}
+
+// Hyperlink wraps text in an OSC 8 clickable terminal hyperlink sequence.
+func Hyperlink(text, url string) string {
+	if url == "" {
+		return text
+	}
+	return "\x1b]8;;" + url + "\x07" + text + "\x1b]8;;\x07"
+}
+
+// LinkAt returns the active OSC 8 hyperlink URL covering visible column col on
+// line, or "" if no hyperlink covers that column.
+func LinkAt(line string, col int) string {
+	if col < 0 || !strings.Contains(line, "\x1b]8;") {
+		return ""
+	}
+	var state byte
+	curCol := 0
+	activeURL := ""
+	rest := line
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+		if w == 0 {
+			if strings.HasPrefix(seq, "\x1b]8;") {
+				activeURL = parseOSC8URL(seq)
+			}
+			continue
+		}
+		if col >= curCol && col < curCol+w {
+			return activeURL
+		}
+		curCol += w
+		if curCol > col {
+			break
+		}
+	}
+	return ""
+}
+
+func parseOSC8URL(seq string) string {
+	// Format: ESC ] 8 ; params ; URI (BEL | ESC \)
+	body := strings.TrimPrefix(seq, "\x1b]8;")
+	body = strings.TrimSuffix(body, "\x07")
+	body = strings.TrimSuffix(body, "\x1b\\")
+	_, url, ok := strings.Cut(body, ";")
+	if !ok {
+		return ""
+	}
+	return url
+}
+
+// StripPromptMarkers strips leading OSC 133;A/B/C semantic prompt markers and
+// reports whether the line began with an OSC 133;A prompt-start marker.
+func StripPromptMarkers(line string) (clean string, promptStart bool) {
+	if !strings.HasPrefix(line, "\x1b]133;") {
+		return line, false
+	}
+	rest := line
+	for strings.HasPrefix(rest, "\x1b]133;") {
+		if len(rest) < 8 {
+			break
+		}
+		kind := rest[6]
+		if kind != 'A' && kind != 'B' && kind != 'C' {
+			break
+		}
+		end := -1
+		if rest[7] == '\x07' {
+			end = 8
+		} else if len(rest) >= 9 && rest[7] == '\x1b' && rest[8] == '\\' {
+			end = 9
+		}
+		if end < 0 {
+			break
+		}
+		if kind == 'A' {
+			promptStart = true
+		}
+		rest = rest[end:]
+	}
+	return rest, promptStart
 }
 
 // ResolveFakeCursors replaces FakeCursorStart..FakeCursorEnd markers with reverse

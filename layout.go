@@ -551,9 +551,9 @@ func paintBox(canvas []string, b *LayoutBox, totalWidth int, ctx RenderContext) 
 				continue
 			}
 			line := b.Lines[srcIdx]
-			if b.Clip.X == 0 && b.Clip.Width == totalWidth && canvas[row] == "" {
-				if ansi.Width(line) > totalWidth {
-					line = ansi.Slice(line, 0, totalWidth)
+			if b.Clip.X == 0 && canvas[row] == "" {
+				if ansi.Width(line) > b.Clip.Width {
+					line = ansi.Slice(line, 0, b.Clip.Width)
 				}
 				canvas[row] = line
 			} else {

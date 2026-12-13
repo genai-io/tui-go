@@ -325,3 +325,61 @@ func TestFullscreenSelectionCopyScrollbarDragAndSearch(t *testing.T) {
 		t.Fatalf("expected Esc to close search")
 	}
 }
+
+func TestOSC8ClickPromptJumpAndSelectionEdgeScroll(t *testing.T) {
+	ht := term.NewHeadless(40, 6)
+	doc := tui.NewContainer()
+	for i := 0; i < 18; i++ {
+		switch i {
+		case 0:
+			doc.Add(widget.NewText(ansi.PromptStartMarker+"❯ first prompt", 0, 0))
+		case 2:
+			doc.Add(widget.NewText("visit "+ansi.Hyperlink("example", "https://example.org")+" now", 0, 0))
+		case 10:
+			doc.Add(widget.NewText(ansi.PromptStartMarker+"❯ second prompt", 0, 0))
+		default:
+			doc.Add(widget.NewText(fmt.Sprintf("body row %02d", i), 0, 0))
+		}
+	}
+	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{
+		Follow:    tui.FollowNone,
+		Primary:   true,
+		Scrollbar: tui.ScrollbarHidden,
+	})
+	root := tui.NewVStack(tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)))
+
+	var openedURL string
+	eng := tui.New(tui.Options{
+		Terminal:  ht,
+		Mode:      tui.ModeFullscreen,
+		OnOpenURL: func(u string) { openedURL = u },
+	})
+	eng.SetRoot(root)
+	eng.RenderNow()
+
+	// 1. Clicking on "example" (row 2, col 7) opens the OSC 8 hyperlink.
+	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 7, ScreenY: 2})
+	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 7, ScreenY: 2})
+	if openedURL != "https://example.org" {
+		t.Fatalf("openedURL = %q, want https://example.org", openedURL)
+	}
+
+	// 2. JumpNextPrompt jumps to row 10, JumpPrevPrompt jumps back to row 0.
+	if !eng.JumpNextPrompt() || sv.ScrollTop() != 10 {
+		t.Fatalf("JumpNextPrompt scrollTop = %d, want 10", sv.ScrollTop())
+	}
+	if !eng.JumpPrevPrompt() || sv.ScrollTop() != 0 {
+		t.Fatalf("JumpPrevPrompt scrollTop = %d, want 0", sv.ScrollTop())
+	}
+
+	// 3. Selection drag past bottom edge auto-scrolls the viewport.
+	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 0, ScreenY: 1})
+	eng.DispatchEvent(term.MouseEvent{Type: term.MouseDrag, Button: term.MouseLeft, ScreenX: 5, ScreenY: 7})
+	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 5, ScreenY: 7})
+	if sv.ScrollTop() == 0 {
+		t.Fatalf("expected selection edge drag to auto-scroll ScrollView")
+	}
+	if eng.Selection() == "" {
+		t.Fatalf("expected non-empty selection after edge drag")
+	}
+}

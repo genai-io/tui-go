@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 type inlineRenderer struct {
 	prevLines       []string
 	prevRawLines    []string
+	frameBuf        bytes.Buffer
 	prevPureRows    int
 	prevWidth       int
 	prevHeight      int
@@ -90,7 +92,8 @@ func (r *inlineRenderer) render(
 			lines[i] = r.prevLines[i]
 			continue
 		}
-		lines[i] = ansi.ResolveFakeCursorLine(rawLines[i], opts.hardwareCursor)
+		clean, _ := ansi.StripPromptMarkers(rawLines[i])
+		lines[i] = ansi.ResolveFakeCursorLine(clean, opts.hardwareCursor)
 	}
 
 	var overlayLayouts []overlayLayout
@@ -121,23 +124,23 @@ func (r *inlineRenderer) render(
 
 	fullRender := func(clear bool) {
 		r.fullRedraws++
-		var out strings.Builder
-		out.WriteString(seqBeginSyncOutput)
+		r.frameBuf.Reset()
+		r.frameBuf.WriteString(seqBeginSyncOutput)
 		if clear {
-			out.WriteString("\x1b[2J\x1b[H\x1b[3J")
+			r.frameBuf.WriteString("\x1b[2J\x1b[H\x1b[3J")
 		} else {
-			out.WriteString("\r\x1b[2K")
+			r.frameBuf.WriteString("\r\x1b[2K")
 		}
 		for i, line := range lines {
 			if i > 0 {
-				out.WriteString("\r\n")
+				r.frameBuf.WriteString("\r\n")
 			}
-			out.WriteString(line)
-			out.WriteString(ansi.SegmentReset)
+			r.frameBuf.WriteString(line)
+			r.frameBuf.WriteString(ansi.SegmentReset)
 		}
-		r.positionCursor(&out, cursorPos, len(lines), max(0, len(lines)-1), h, w, opts.hardwareCursor)
-		out.WriteString(seqEndSyncOutput)
-		_, _ = t.Write([]byte(out.String()))
+		r.positionCursor(&r.frameBuf, cursorPos, len(lines), max(0, len(lines)-1), h, w, opts.hardwareCursor)
+		r.frameBuf.WriteString(seqEndSyncOutput)
+		_, _ = t.Write(r.frameBuf.Bytes())
 
 		if clear {
 			r.maxLinesDrawn = len(lines)
@@ -186,11 +189,11 @@ func (r *inlineRenderer) render(
 
 	if firstChanged < 0 {
 		// Content identical; only reposition cursor if needed.
-		var out strings.Builder
-		out.WriteString(seqBeginSyncOutput)
-		r.positionCursor(&out, cursorPos, len(lines), r.hardwareCurRow, h, w, opts.hardwareCursor)
-		out.WriteString(seqEndSyncOutput)
-		_, _ = t.Write([]byte(out.String()))
+		r.frameBuf.Reset()
+		r.frameBuf.WriteString(seqBeginSyncOutput)
+		r.positionCursor(&r.frameBuf, cursorPos, len(lines), r.hardwareCurRow, h, w, opts.hardwareCursor)
+		r.frameBuf.WriteString(seqEndSyncOutput)
+		_, _ = t.Write(r.frameBuf.Bytes())
 		r.commit(lines, rawLines, pureRows, w, h)
 		return renderResult{overlays: overlayLayouts}
 	}
@@ -201,8 +204,8 @@ func (r *inlineRenderer) render(
 		return renderResult{overlays: overlayLayouts}
 	}
 
-	var out strings.Builder
-	out.WriteString(seqBeginSyncOutput)
+	r.frameBuf.Reset()
+	r.frameBuf.WriteString(seqBeginSyncOutput)
 
 	appendStart := len(lines) > len(r.prevLines) && firstChanged == len(r.prevLines) && firstChanged > 0
 	moveTarget := firstChanged
@@ -217,53 +220,53 @@ func (r *inlineRenderer) render(
 	if moveTarget > vpBottom {
 		screenRow := clampInt(curRow-vpTop, 0, h-1)
 		if down := h - 1 - screenRow; down > 0 {
-			fmt.Fprintf(&out, "\x1b[%dB", down)
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dB", down)
 		}
 		scroll := moveTarget - vpBottom
-		out.WriteString(strings.Repeat("\r\n", scroll))
+		r.frameBuf.WriteString(strings.Repeat("\r\n", scroll))
 		vpTop += scroll
 		curRow = moveTarget
 	}
 
 	if diff := moveTarget - curRow; diff > 0 {
-		fmt.Fprintf(&out, "\x1b[%dB", diff)
+		fmt.Fprintf(&r.frameBuf, "\x1b[%dB", diff)
 	} else if diff < 0 {
-		fmt.Fprintf(&out, "\x1b[%dA", -diff)
+		fmt.Fprintf(&r.frameBuf, "\x1b[%dA", -diff)
 	}
 	if appendStart {
-		out.WriteString("\r\n")
+		r.frameBuf.WriteString("\r\n")
 	} else {
-		out.WriteString("\r")
+		r.frameBuf.WriteString("\r")
 	}
 
 	renderEnd := min(lastChanged, len(lines)-1)
 	for i := firstChanged; i <= renderEnd; i++ {
 		if i > firstChanged {
-			out.WriteString("\r\n")
+			r.frameBuf.WriteString("\r\n")
 		}
-		out.WriteString("\x1b[2K")
-		out.WriteString(lines[i])
-		out.WriteString(ansi.SegmentReset)
+		r.frameBuf.WriteString("\x1b[2K")
+		r.frameBuf.WriteString(lines[i])
+		r.frameBuf.WriteString(ansi.SegmentReset)
 	}
 
 	finalRow := max(0, renderEnd)
 	if len(r.prevLines) > len(lines) {
 		if renderEnd < len(lines)-1 {
-			fmt.Fprintf(&out, "\x1b[%dB", (len(lines)-1)-renderEnd)
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dB", (len(lines)-1)-renderEnd)
 			finalRow = max(0, len(lines)-1)
 		}
 		extra := len(r.prevLines) - len(lines)
 		for i := 0; i < extra; i++ {
-			out.WriteString("\r\n\x1b[2K")
+			r.frameBuf.WriteString("\r\n\x1b[2K")
 		}
 		if extra > 0 {
-			fmt.Fprintf(&out, "\x1b[%dA", extra)
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dA", extra)
 		}
 	}
 
-	r.positionCursor(&out, cursorPos, len(lines), finalRow, h, w, opts.hardwareCursor)
-	out.WriteString(seqEndSyncOutput)
-	_, _ = t.Write([]byte(out.String()))
+	r.positionCursor(&r.frameBuf, cursorPos, len(lines), finalRow, h, w, opts.hardwareCursor)
+	r.frameBuf.WriteString(seqEndSyncOutput)
+	_, _ = t.Write(r.frameBuf.Bytes())
 
 	bufLen := max(h, len(lines))
 	r.prevViewportTop = max(0, bufLen-h)
@@ -274,7 +277,7 @@ func (r *inlineRenderer) render(
 }
 
 func (r *inlineRenderer) positionCursor(
-	out *strings.Builder,
+	out *bytes.Buffer,
 	cursorPos *ansi.CursorPosition,
 	totalLines int,
 	currentRow int,

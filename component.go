@@ -149,6 +149,7 @@ type childKey struct {
 type Container struct {
 	children []Component
 	prevKeys []childKey
+	parts    []Lines // reused across Render calls to avoid per-frame slice allocs
 	cached   Lines
 	rev      uint64
 	dirty    bool
@@ -206,13 +207,17 @@ func (c *Container) Render(ctx RenderContext, width int) Lines {
 		return c.cached
 	}
 
-	parts := make([]Lines, len(c.children))
+	if cap(c.parts) < len(c.children) {
+		c.parts = make([]Lines, len(c.children))
+	} else {
+		c.parts = c.parts[:len(c.children)]
+	}
 	unchanged := !c.dirty && c.cached.Width == width && len(c.prevKeys) == len(c.children)
 	total := 0
 
 	for i, ch := range c.children {
 		part := ch.Render(ctx, width)
-		parts[i] = part
+		c.parts[i] = part
 		total += len(part.Items)
 		if unchanged {
 			k := c.prevKeys[i]
@@ -227,10 +232,14 @@ func (c *Container) Render(ctx RenderContext, width int) Lines {
 	}
 
 	out := make([]string, 0, total)
-	keys := make([]childKey, len(c.children))
-	for i, part := range parts {
+	if cap(c.prevKeys) < len(c.children) {
+		c.prevKeys = make([]childKey, len(c.children))
+	} else {
+		c.prevKeys = c.prevKeys[:len(c.children)]
+	}
+	for i, part := range c.parts {
 		out = append(out, part.Items...)
-		keys[i] = childKey{
+		c.prevKeys[i] = childKey{
 			comp:  c.children[i],
 			rev:   part.Rev,
 			width: part.Width,
@@ -238,7 +247,6 @@ func (c *Container) Render(ctx RenderContext, width int) Lines {
 		}
 	}
 	c.rev++
-	c.prevKeys = keys
 	c.cached = Lines{Items: out, Width: width, Rev: c.rev}
 	c.dirty = false
 	return c.cached

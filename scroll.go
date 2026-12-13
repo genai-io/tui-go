@@ -197,6 +197,7 @@ func paintScrollbar(canvas []string, box *LayoutBox, totalWidth int, th *theme.T
 	}
 	trackGlyph := th.Fg(th.ScrollbarTrack, "│")
 	thumbGlyph := th.Fg(th.ScrollbarThumb, "┃")
+	atRightEdge := geo.Column == totalWidth-1
 	for row := geo.TrackTop; row < geo.TrackTop+geo.TrackHeight; row++ {
 		if row < 0 || row >= len(canvas) {
 			continue
@@ -205,7 +206,12 @@ func paintScrollbar(canvas []string, box *LayoutBox, totalWidth int, th *theme.T
 		if row >= geo.ThumbTop && row < geo.ThumbTop+geo.ThumbHeight {
 			glyph = thumbGlyph
 		}
-		canvas[row] = ansi.Composite(canvas[row], glyph, geo.Column, 1, totalWidth)
+		if atRightEdge {
+			// Fast path: content is already clipped to [0, geo.Column), so pad and append.
+			canvas[row] = ansi.PadRight(canvas[row], geo.Column) + ansi.SegmentReset + glyph
+		} else {
+			canvas[row] = ansi.Composite(canvas[row], glyph, geo.Column, 1, totalWidth)
+		}
 	}
 }
 

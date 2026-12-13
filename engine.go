@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"sync"
 	"time"
 
@@ -29,6 +30,7 @@ type Options struct {
 	MinFrameInterval time.Duration
 	OnColorScheme    func(dark bool)
 	OnCopy           func(text string) // optional host clipboard hook; OSC 52 is always emitted when nil
+	OnOpenURL        func(url string)  // optional handler invoked when clicking an OSC 8 hyperlink
 }
 
 // Engine is the single-owner TUI runtime. All component state mutations, layout,
@@ -46,6 +48,7 @@ type Engine struct {
 	minInterval    time.Duration
 	onColorScheme  func(dark bool)
 	onCopy         func(string)
+	onOpenURL      func(string)
 
 	root             Component
 	focused          Component
@@ -58,6 +61,7 @@ type Engine struct {
 	wheel            wheelAccelerator
 	selection        selectionState
 	search           searchState
+	pressedURL       string
 
 	lastFrame    *LayoutFrame
 	lastOverlays []overlayLayout
@@ -120,6 +124,7 @@ func New(opts Options) *Engine {
 		minInterval:    interval,
 		onColorScheme:  opts.OnColorScheme,
 		onCopy:         opts.OnCopy,
+		onOpenURL:      opts.OnOpenURL,
 		mailbox:        make(chan func(), 256),
 		stopCh:         make(chan struct{}),
 	}
@@ -352,6 +357,58 @@ func (e *Engine) CloseSearch() {
 // SearchActive reports whether fullscreen in-page search is currently open.
 func (e *Engine) SearchActive() bool { return e.search.active }
 
+// JumpPrevPrompt scrolls the primary ScrollView to the previous row marked with
+// ansi.PromptStartMarker (OSC 133;A). Returns true if the viewport moved.
+func (e *Engine) JumpPrevPrompt() bool {
+	return e.jumpPrompt(-1)
+}
+
+// JumpNextPrompt scrolls the primary ScrollView to the next row marked with
+// ansi.PromptStartMarker (OSC 133;A). Returns true if the viewport moved.
+func (e *Engine) JumpNextPrompt() bool {
+	return e.jumpPrompt(1)
+}
+
+func (e *Engine) jumpPrompt(dir int) bool {
+	if e.lastFrame == nil || e.lastFrame.PrimaryScrollView == nil {
+		return false
+	}
+	sv := e.lastFrame.PrimaryScrollView
+	lines := e.primaryDocLines()
+	var prompts []int
+	for i, l := range lines {
+		if _, isPrompt := ansi.StripPromptMarkers(l); isPrompt {
+			prompts = append(prompts, i)
+		}
+	}
+	if len(prompts) == 0 {
+		return false
+	}
+	cur := sv.ScrollTop()
+	target := -1
+	if dir < 0 {
+		for i := len(prompts) - 1; i >= 0; i-- {
+			if prompts[i] < cur {
+				target = prompts[i]
+				break
+			}
+		}
+	} else {
+		for _, p := range prompts {
+			if p > cur {
+				target = p
+				break
+			}
+		}
+	}
+	if target < 0 {
+		return false
+	}
+	sv.ScrollTo(target)
+	e.RequestViewRender()
+	return true
+}
+
 // Suspend restores the terminal, suspends the process with SIGTSTP, and
 // re-enters the TUI with a full redraw on SIGCONT.
 func (e *Engine) Suspend() {
@@ -428,11 +485,16 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.running = true
 	e.mu.Unlock()
 
+	termSig := make(chan os.Signal, 2)
+	term.NotifyTermination(termSig)
+	defer term.StopSignals(termSig)
+
 	e.renderer.enter(e.terminal, e.mouseEnabled)
 
 	defer func() {
+		panicked := recover()
 		var dump []string
-		if e.renderer.mode() == ModeFullscreen && e.exitOutput == ExitDumpTranscript && e.root != nil {
+		if panicked == nil && e.renderer.mode() == ModeFullscreen && e.exitOutput == ExitDumpTranscript && e.root != nil {
 			size := e.terminal.Size()
 			ctx := RenderContext{Theme: e.theme, Viewport: size}
 			dump = e.root.Render(ctx, max(1, size.Width)).Items
@@ -442,6 +504,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.mu.Lock()
 		e.running = false
 		e.mu.Unlock()
+		if panicked != nil {
+			panic(panicked)
+		}
 	}()
 
 	// Initial paint.
@@ -485,6 +550,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-termSig:
+			return nil
 		case <-e.stopCh:
 			return nil
 		case fn := <-e.mailbox:
@@ -631,14 +698,31 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 		return
 	}
 
-	// Active fullscreen text selection drag.
+	// Active fullscreen text selection drag (with automatic edge-scroll).
 	if e.selection.dragging {
-		if pt, ok := e.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok {
+		if e.lastFrame != nil && e.lastFrame.PrimaryScrollView != nil {
+			sv := e.lastFrame.PrimaryScrollView
+			if box := findScrollViewBox(e.lastFrame.Root, sv); box != nil {
+				if ev.ScreenY < box.Clip.Y {
+					sv.ScrollBy(ev.ScreenY - box.Clip.Y)
+				} else if ev.ScreenY >= box.Clip.Y+box.Clip.Height {
+					sv.ScrollBy(ev.ScreenY - (box.Clip.Y + box.Clip.Height - 1))
+				}
+			}
+		}
+		if pt, ok := e.screenToDocPointClamped(ev.ScreenX, ev.ScreenY); ok {
 			e.selection.dragTo(pt, e.primaryDocLines())
 			e.RequestViewRender()
 		}
 		if ev.Type == term.MouseRelease {
 			e.selection.endDrag()
+			if e.pressedURL != "" && !e.selection.active && e.onOpenURL != nil {
+				url := e.pressedURL
+				e.pressedURL = ""
+				e.onOpenURL(url)
+				return
+			}
+			e.pressedURL = ""
 			if e.copyOnSelect && e.selection.active {
 				e.CopySelection()
 			}
@@ -753,10 +837,16 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 		}
 	}
 
-	// Unhandled left press inside the primary ScrollView starts text selection.
+	// Unhandled left press inside the primary ScrollView starts text selection
+	// (and notes any OSC 8 hyperlink under the pointer for click-to-open).
 	if ev.Type == term.MousePress && ev.Button == term.MouseLeft {
 		if pt, ok := e.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok {
-			e.selection.startPress(pt, e.primaryDocLines(), time.Now())
+			docLines := e.primaryDocLines()
+			e.pressedURL = ""
+			if pt.Row >= 0 && pt.Row < len(docLines) {
+				e.pressedURL = ansi.LinkAt(docLines[pt.Row], pt.Col)
+			}
+			e.selection.startPress(pt, docLines, time.Now())
 			e.RequestViewRender()
 			return
 		}
@@ -794,5 +884,21 @@ func (e *Engine) screenToDocPoint(screenX, screenY int) (docPoint, bool) {
 	if docRow < 0 || docRow >= len(box.ScrollLines) {
 		return docPoint{}, false
 	}
+	return docPoint{Row: docRow, Col: localCol}, true
+}
+
+func (e *Engine) screenToDocPointClamped(screenX, screenY int) (docPoint, bool) {
+	if e.lastFrame == nil || e.lastFrame.PrimaryScrollView == nil {
+		return docPoint{}, false
+	}
+	sv := e.lastFrame.PrimaryScrollView
+	box := findScrollViewBox(e.lastFrame.Root, sv)
+	if box == nil || len(box.ScrollLines) == 0 {
+		return docPoint{}, false
+	}
+	clampedY := clampInt(screenY, box.Clip.Y, box.Clip.Y+max(0, box.Clip.Height-1))
+	cw := sv.contentWidth(box.Rect.Width)
+	localCol := clampInt(screenX-box.Rect.X, 0, max(0, cw))
+	docRow := clampInt(sv.ScrollTop()+(clampedY-box.Rect.Y), 0, len(box.ScrollLines)-1)
 	return docPoint{Row: docRow, Col: localCol}, true
 }
