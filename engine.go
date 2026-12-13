@@ -497,7 +497,12 @@ func (e *Engine) Run(ctx context.Context) error {
 		if panicked == nil && e.renderer.mode() == ModeFullscreen && e.exitOutput == ExitDumpTranscript && e.root != nil {
 			size := e.terminal.Size()
 			ctx := RenderContext{Theme: e.theme, Viewport: size}
-			dump = e.root.Render(ctx, max(1, size.Width)).Items
+			raw := e.root.Render(ctx, max(1, size.Width)).Items
+			dump = make([]string, len(raw))
+			for i, l := range raw {
+				clean, _ := ansi.StripPromptMarkers(l)
+				dump[i] = ansi.StripMarkers(clean)
+			}
 		}
 		e.renderer.leave(e.terminal, dump)
 		_ = e.terminal.Stop()
