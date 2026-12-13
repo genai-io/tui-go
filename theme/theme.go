@@ -5,6 +5,7 @@ package theme
 import (
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -121,17 +122,56 @@ func (t *Theme) WithRev(rev uint64) *Theme {
 	return &cp
 }
 
-// DefaultDark returns the built-in dark palette.
+// DetectProfile inspects standard terminal environment variables (NO_COLOR,
+// COLORTERM, TERM) and returns the best supported color Profile.
+func DetectProfile() Profile {
+	if _, ok := os.LookupEnv("NO_COLOR"); ok {
+		return ProfileNone
+	}
+	ct := strings.ToLower(os.Getenv("COLORTERM"))
+	if ct == "truecolor" || ct == "24bit" {
+		return ProfileTrueColor
+	}
+	t := strings.ToLower(os.Getenv("TERM"))
+	if t == "dumb" {
+		return ProfileNone
+	}
+	if strings.Contains(t, "256color") || strings.Contains(t, "direct") {
+		return ProfileANSI256
+	}
+	if t != "" {
+		return ProfileANSI16
+	}
+	return ProfileTrueColor
+}
+
+// ContrastRatio returns the WCAG 2.1 contrast ratio (1.0..21.0) between two
+// RGB colors.
+func ContrastRatio(a, b Color) float64 {
+	la := relativeLuminance(a)
+	lb := relativeLuminance(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func relativeLuminance(c Color) float64 {
+	return 0.2126*srgbToLinear(c.R) + 0.7152*srgbToLinear(c.G) + 0.0722*srgbToLinear(c.B)
+}
+
+// DefaultDark returns the built-in dark palette tuned for dark terminals
+// (e.g. #0F172A..#1E1E1E backgrounds) with automatic color profile detection.
 func DefaultDark() *Theme {
 	return &Theme{
 		Name:           "dark",
 		Appearance:     AppearanceDark,
-		Profile:        ProfileTrueColor,
+		Profile:        DetectProfile(),
 		Rev:            1,
 		Text:           Hex("#D8E2F0"),
 		TextBright:     Hex("#F1F5F9"),
-		Muted:          Hex("#94A3B8"),
-		Dim:            Hex("#64748B"),
+		Muted:          Hex("#9AAEC4"),
+		Dim:            Hex("#7C8EA3"),
 		Accent:         Hex("#80A8F1"),
 		Focus:          Hex("#80A8F1"),
 		Success:        Hex("#86D9A3"),
@@ -147,26 +187,28 @@ func DefaultDark() *Theme {
 	}
 }
 
-// DefaultLight returns the built-in light palette.
+// DefaultLight returns the built-in light palette tuned for light terminals
+// (e.g. #FFFFFF..#F8FAFC backgrounds) with WCAG-legible muted/dim contrast and
+// automatic color profile detection.
 func DefaultLight() *Theme {
 	return &Theme{
 		Name:           "light",
 		Appearance:     AppearanceLight,
-		Profile:        ProfileTrueColor,
+		Profile:        DetectProfile(),
 		Rev:            2,
 		Text:           Hex("#1F2937"),
 		TextBright:     Hex("#0F172A"),
-		Muted:          Hex("#64748B"),
-		Dim:            Hex("#94A3B8"),
+		Muted:          Hex("#475569"),
+		Dim:            Hex("#64748B"),
 		Accent:         Hex("#2563EB"),
-		Focus:          Hex("#2563EB"),
+		Focus:          Hex("#1D4ED8"),
 		Success:        Hex("#15803D"),
 		Warning:        Hex("#B45309"),
 		Error:          Hex("#B91C1C"),
 		Border:         Hex("#CBD5E1"),
 		BorderFocus:    Hex("#2563EB"),
-		SurfaceBg:      Hex("#F1F5F9"),
-		SelectionBg:    Hex("#DBEAFE"),
+		SurfaceBg:      Hex("#E2E8F0"),
+		SelectionBg:    Hex("#BFDBFE"),
 		SelectionFg:    Hex("#0F172A"),
 		ScrollbarTrack: Hex("#E2E8F0"),
 		ScrollbarThumb: Hex("#64748B"),

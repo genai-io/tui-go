@@ -383,3 +383,26 @@ func TestOSC8ClickPromptJumpAndSelectionEdgeScroll(t *testing.T) {
 		t.Fatalf("expected non-empty selection after edge drag")
 	}
 }
+
+func TestInlineTrailingShrinkLeavesNoGhostRows(t *testing.T) {
+	ht := term.NewHeadless(40, 10)
+	txt := widget.NewText("line-0\nline-1\nline-2\nline-3\nline-4", 0, 0)
+	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeInline})
+	eng.SetRoot(txt)
+	eng.RenderNow()
+
+	// Shrink from 5 lines to 2 lines (trailing lines 2..4 deleted, lines 0..1 unchanged).
+	txt.SetText("line-0\nline-1")
+	eng.RequestRender()
+	eng.RenderNow()
+
+	screen := ht.ScreenLines()
+	if screen[0] != "line-0" || screen[1] != "line-1" {
+		t.Fatalf("surviving lines corrupted: %q", screen[:2])
+	}
+	for row := 2; row < 5; row++ {
+		if screen[row] != "" {
+			t.Fatalf("ghost row %d survived shrink: %q", row, screen[row])
+		}
+	}
+}

@@ -46,6 +46,7 @@ func (r *inlineRenderer) enter(t term.Terminal, _ bool) {
 	seq.WriteString(seqEnablePaste)
 	seq.WriteString(seqEnableFocus)
 	seq.WriteString(seqEnableScheme)
+	seq.WriteString(seqQueryBgColor)
 	_, _ = t.Write([]byte(seq.String()))
 }
 
@@ -198,6 +199,48 @@ func (r *inlineRenderer) render(
 		return renderResult{overlays: overlayLayouts}
 	}
 
+	// All changes are deleted trailing lines (nothing new to write, only clear).
+	if firstChanged >= len(lines) {
+		targetRow := max(0, len(lines)-1)
+		extra := len(r.prevLines) - len(lines)
+		if targetRow < r.prevViewportTop || extra > h {
+			fullRender(true)
+			return renderResult{overlays: overlayLayouts}
+		}
+		r.frameBuf.Reset()
+		r.frameBuf.WriteString(seqBeginSyncOutput)
+		if diff := targetRow - r.hardwareCurRow; diff > 0 {
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dB", diff)
+		} else if diff < 0 {
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dA", -diff)
+		}
+		r.frameBuf.WriteString("\r")
+		clearOffset := 1
+		if len(lines) == 0 {
+			clearOffset = 0
+		}
+		if extra > 0 && clearOffset > 0 {
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dB", clearOffset)
+		}
+		for i := 0; i < extra; i++ {
+			r.frameBuf.WriteString("\r\x1b[2K")
+			if i < extra-1 {
+				r.frameBuf.WriteString("\x1b[1B")
+			}
+		}
+		if moveBack := max(0, extra-1+clearOffset); moveBack > 0 {
+			fmt.Fprintf(&r.frameBuf, "\x1b[%dA", moveBack)
+		}
+		r.positionCursor(&r.frameBuf, cursorPos, len(lines), targetRow, h, w, opts.hardwareCursor)
+		r.frameBuf.WriteString(seqEndSyncOutput)
+		_, _ = t.Write(r.frameBuf.Bytes())
+
+		bufLen := max(h, len(lines))
+		r.prevViewportTop = max(0, bufLen-h)
+		r.commit(lines, rawLines, pureRows, w, h)
+		return renderResult{overlays: overlayLayouts}
+	}
+
 	// If any changed row sits above the current visible viewport, full redraw.
 	if firstChanged < r.prevViewportTop {
 		fullRender(true)
@@ -297,9 +340,9 @@ func (r *inlineRenderer) positionCursor(
 	} else if diff < 0 {
 		fmt.Fprintf(out, "\x1b[%dA", -diff)
 	}
-	fmt.Fprintf(out, "\r\x1b[%dC", min(width, cursorPos.Col))
-	if cursorPos.Col == 0 {
-		// "\x1b[0C" moves 1 col in VT100; overwrite with plain CR.
+	if col := min(width, cursorPos.Col); col > 0 {
+		fmt.Fprintf(out, "\r\x1b[%dC", col)
+	} else {
 		out.WriteString("\r")
 	}
 	if showHW {

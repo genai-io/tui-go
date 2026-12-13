@@ -114,11 +114,13 @@ func (r *fullscreenRenderer) render(
 	}
 	screen = ansi.ResolveFakeCursors(screen, opts.hardwareCursor)
 
-	// 2. Apply fullscreen in-page search highlights and floating search bar.
+	// 2. Apply fullscreen in-page search highlights and text selection BEFORE overlays
+	// so modal overlays cleanly cover underlying transcript highlights.
 	screen = applySearchHighlights(screen, frame, opts.search, ctx.ThemeOrDefault())
 	if opts.search != nil && opts.search.active {
 		screen = ansi.ResolveFakeCursors(screen, opts.hardwareCursor)
 	}
+	screen = applySelection(screen, frame, opts.selection, ctx.ThemeOrDefault())
 
 	// 3. Composite overlays on top of the viewport rows.
 	screen, overlayLayouts := compositeOverlays(screen, overlays, ctx, w, h)
@@ -129,10 +131,7 @@ func (r *fullscreenRenderer) render(
 		screen = append(screen, "")
 	}
 
-	// 4. Apply fullscreen text selection highlight.
-	screen = applySelection(screen, frame, opts.selection, ctx.ThemeOrDefault())
-
-	// 5. Locate and strip CursorMarker for hardware cursor / IME positioning.
+	// 4. Locate and strip CursorMarker for hardware cursor / IME positioning.
 	screen, cursorPos := ansi.ExtractCursor(screen, h)
 
 	// 6. Enforce width clamp & append SegmentReset into double-buffered slice.
