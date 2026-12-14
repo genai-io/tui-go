@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"github.com/genai-io/tui-go/ansi"
 	"github.com/genai-io/tui-go/term"
 	"github.com/genai-io/tui-go/theme"
 )
@@ -22,8 +23,13 @@ type Lines struct {
 
 // RenderContext carries immutable frame-wide state down the component tree.
 type RenderContext struct {
-	Theme    *theme.Theme
-	Viewport term.Size
+	Theme         *theme.Theme
+	Viewport      term.Size
+	ImageProtocol ansi.ImageProtocol
+	// EmitRaw queues raw terminal control sequences (such as Kitty virtual image
+	// uploads) to be flushed inside the current frame's synchronized update header
+	// before rows are drawn. Nil in standalone unit renders without an Engine.
+	EmitRaw func(seq string)
 }
 
 // ThemeOrDefault returns ctx.Theme, falling back to theme.DefaultDark().

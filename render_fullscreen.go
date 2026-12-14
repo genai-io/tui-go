@@ -141,7 +141,9 @@ func (r *fullscreenRenderer) render(
 	}
 	for i := 0; i < h; i++ {
 		line := screen[i]
-		if ansi.Width(line) > w {
+		if ansi.IsImageLine(line) {
+			line = clampITerm2Line(line, i)
+		} else if ansi.Width(line) > w {
 			line = ansi.Slice(line, 0, w)
 		}
 		r.nextScreen[i] = line + ansi.SegmentReset
@@ -149,17 +151,37 @@ func (r *fullscreenRenderer) render(
 
 	fullRedraw := len(r.prevScreen) == 0 || r.prevWidth != w || r.prevHeight != h
 
+	// When direct Kitty placements (\x1b_G) shift or vanish on scroll/resize,
+	// clear active placements before redrawing surviving ones to avoid ghosts.
+	clearDirectKitty := false
+	for row := 0; row < len(r.prevScreen); row++ {
+		if strings.Contains(r.prevScreen[row], "\x1b_G") {
+			if fullRedraw || row >= h || r.nextScreen[row] != r.prevScreen[row] {
+				clearDirectKitty = true
+				break
+			}
+		}
+	}
+
 	r.frameBuf.Reset()
 	r.frameBuf.WriteString(seqBeginSyncOutput)
 	r.frameBuf.WriteString(seqHideCursor)
+	if opts.rawPreamble != nil && opts.rawPreamble.Len() > 0 {
+		r.frameBuf.WriteString(opts.rawPreamble.String())
+	}
+	if clearDirectKitty {
+		r.frameBuf.WriteString(ansi.DeleteAllKittyPlacements())
+	}
 	if fullRedraw {
 		r.fullRedraws++
 		r.frameBuf.WriteString("\x1b[2J")
 	}
 
-	// Line-based differential emit: unchanged rows are skipped in O(1).
+	// Line-based differential emit: unchanged rows are skipped in O(1), except
+	// surviving direct Kitty rows after a placement clear.
 	for row := 0; row < h; row++ {
-		if !fullRedraw && row < len(r.prevScreen) && r.nextScreen[row] == r.prevScreen[row] {
+		forceKitty := clearDirectKitty && strings.Contains(r.nextScreen[row], "\x1b_G")
+		if !fullRedraw && !forceKitty && row < len(r.prevScreen) && r.nextScreen[row] == r.prevScreen[row] {
 			continue
 		}
 		fmt.Fprintf(&r.frameBuf, "\x1b[%d;1H\x1b[2K%s", row+1, r.nextScreen[row])
@@ -185,4 +207,28 @@ func (r *fullscreenRenderer) render(
 	r.lastFrame = frame
 
 	return renderResult{frame: frame, overlays: overlayLayouts}
+}
+
+// clampITerm2Line suppresses a multi-row iTerm2 sequence whose upward cursor
+// jump (\x1b[<n>A) would cross above viewport row 0 when partially scrolled out.
+func clampITerm2Line(line string, row int) string {
+	idx := strings.Index(line, "\x1b]1337;File=")
+	if idx < 4 || line[idx-1] != 'A' {
+		return line
+	}
+	i := idx - 2
+	for i >= 0 && line[i] >= '0' && line[i] <= '9' {
+		i--
+	}
+	if i < 1 || line[i] != '[' || line[i-1] != '\x1b' {
+		return line
+	}
+	up := 0
+	for _, ch := range line[i+1 : idx-1] {
+		up = up*10 + int(ch-'0')
+	}
+	if up > row {
+		return ansi.StripImageSequences(line)
+	}
+	return line
 }

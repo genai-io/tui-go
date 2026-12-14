@@ -106,9 +106,9 @@ func (r *inlineRenderer) render(
 	lines, cursorPos := ansi.ExtractCursor(lines, h)
 
 	// Clamp every line strictly within terminal width so auto-wrap cannot break
-	// relative row math in inline mode.
+	// relative row math in inline mode. Raw image lines are preserved intact.
 	for i := pureRows; i < len(lines); i++ {
-		if ansi.Width(lines[i]) > w {
+		if !ansi.IsImageLine(lines[i]) && ansi.Width(lines[i]) > w {
 			lines[i] = ansi.Slice(lines[i], 0, w)
 		}
 	}
@@ -116,7 +116,7 @@ func (r *inlineRenderer) render(
 		if i < reuseEnd && i < len(r.prevRawLines) && rawLines[i] == r.prevRawLines[i] {
 			continue
 		}
-		if ansi.Width(lines[i]) > w {
+		if !ansi.IsImageLine(lines[i]) && ansi.Width(lines[i]) > w {
 			lines[i] = ansi.Slice(lines[i], 0, w)
 		}
 	}
@@ -128,6 +128,9 @@ func (r *inlineRenderer) render(
 		r.fullRedraws++
 		r.frameBuf.Reset()
 		r.frameBuf.WriteString(seqBeginSyncOutput)
+		if opts.rawPreamble != nil && opts.rawPreamble.Len() > 0 {
+			r.frameBuf.WriteString(opts.rawPreamble.String())
+		}
 		if clear {
 			r.frameBuf.WriteString("\x1b[2J\x1b[H\x1b[3J")
 		} else {
@@ -190,9 +193,12 @@ func (r *inlineRenderer) render(
 	}
 
 	if firstChanged < 0 {
-		// Content identical; only reposition cursor if needed.
+		// Content identical; still flush any raw preamble and reposition cursor.
 		r.frameBuf.Reset()
 		r.frameBuf.WriteString(seqBeginSyncOutput)
+		if opts.rawPreamble != nil && opts.rawPreamble.Len() > 0 {
+			r.frameBuf.WriteString(opts.rawPreamble.String())
+		}
 		r.positionCursor(&r.frameBuf, cursorPos, len(lines), r.hardwareCurRow, h, w, opts.hardwareCursor)
 		r.frameBuf.WriteString(seqEndSyncOutput)
 		_, _ = t.Write(r.frameBuf.Bytes())
@@ -210,6 +216,9 @@ func (r *inlineRenderer) render(
 		}
 		r.frameBuf.Reset()
 		r.frameBuf.WriteString(seqBeginSyncOutput)
+		if opts.rawPreamble != nil && opts.rawPreamble.Len() > 0 {
+			r.frameBuf.WriteString(opts.rawPreamble.String())
+		}
 		if diff := targetRow - r.hardwareCurRow; diff > 0 {
 			fmt.Fprintf(&r.frameBuf, "\x1b[%dB", diff)
 		} else if diff < 0 {
@@ -250,6 +259,9 @@ func (r *inlineRenderer) render(
 
 	r.frameBuf.Reset()
 	r.frameBuf.WriteString(seqBeginSyncOutput)
+	if opts.rawPreamble != nil && opts.rawPreamble.Len() > 0 {
+		r.frameBuf.WriteString(opts.rawPreamble.String())
+	}
 
 	appendStart := len(lines) > len(r.prevLines) && firstChanged == len(r.prevLines) && firstChanged > 0
 	moveTarget := firstChanged

@@ -1,6 +1,10 @@
 package tui
 
-import "github.com/genai-io/tui-go/term"
+import (
+	"strings"
+
+	"github.com/genai-io/tui-go/term"
+)
 
 // Mode selects the screen rendering backend.
 type Mode uint8
@@ -60,6 +64,7 @@ type renderOptions struct {
 	contentChanged bool
 	hardwareCursor bool
 	clearOnShrink  bool
+	rawPreamble    *strings.Builder
 	selection      *selectionState
 	search         *searchState
 }

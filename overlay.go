@@ -263,7 +263,11 @@ func compositeOverlays(lines []string, overlays []*overlayEntry, ctx RenderConte
 			if idx < 0 || idx >= len(out) {
 				continue
 			}
-			out[idx] = ansi.Composite(out[idx], oLine, ol.rect.X, ol.rect.Width, termW)
+			base := out[idx]
+			if ansi.IsImageLine(base) {
+				base = ansi.StripImageSequences(base)
+			}
+			out[idx] = ansi.Composite(base, oLine, ol.rect.X, ol.rect.Width, termW)
 		}
 	}
 	return out, rendered

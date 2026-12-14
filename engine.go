@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,8 @@ type Options struct {
 	Mode             Mode
 	ExitOutput       ExitOutput
 	Theme            *theme.Theme
-	HardwareCursor   *bool // defaults to true
+	ImageProtocol    *ansi.ImageProtocol // nil auto-detects on TTY (ImageProtocolNone on Headless)
+	HardwareCursor   *bool               // defaults to true
 	Mouse            *bool // defaults to true in ModeFullscreen
 	CopyOnSelect     *bool // defaults to true in ModeFullscreen
 	ClearOnShrink    bool
@@ -41,6 +43,8 @@ type Engine struct {
 	renderer       renderer
 	exitOutput     ExitOutput
 	theme          *theme.Theme
+	imageProtocol  ansi.ImageProtocol
+	pendingRaw     strings.Builder
 	hardwareCursor bool
 	mouseEnabled   bool
 	copyOnSelect   bool
@@ -112,11 +116,19 @@ func New(opts Options) *Engine {
 		r = &fullscreenRenderer{}
 	}
 
+	var imgProto ansi.ImageProtocol
+	if opts.ImageProtocol != nil {
+		imgProto = *opts.ImageProtocol
+	} else if _, isHeadless := t.(*term.Headless); !isHeadless {
+		imgProto = ansi.DetectImageProtocol(os.Getenv)
+	}
+
 	return &Engine{
 		terminal:       t,
 		renderer:       r,
 		exitOutput:     opts.ExitOutput,
 		theme:          th,
+		imageProtocol:  imgProto,
 		hardwareCursor: hwCursor,
 		mouseEnabled:   mouse,
 		copyOnSelect:   copyOnSelect,
@@ -135,6 +147,30 @@ func (e *Engine) Mode() Mode { return e.renderer.mode() }
 
 // Theme returns the active immutable Theme snapshot.
 func (e *Engine) Theme() *theme.Theme { return e.theme }
+
+// ImageProtocol returns the active terminal inline image protocol.
+func (e *Engine) ImageProtocol() ansi.ImageProtocol { return e.imageProtocol }
+
+// SetImageProtocol overrides the active inline image protocol and re-renders.
+func (e *Engine) SetImageProtocol(proto ansi.ImageProtocol) {
+	if e.imageProtocol == proto {
+		return
+	}
+	e.imageProtocol = proto
+	InvalidateTree(e.root)
+	for _, ov := range e.overlays {
+		InvalidateTree(ov.comp)
+	}
+	e.RequestRender()
+}
+
+// ClearImages frees any uploaded terminal graphics (such as Kitty image buffers).
+func (e *Engine) ClearImages() {
+	if e.imageProtocol == ansi.ImageProtocolKitty || e.imageProtocol == ansi.ImageProtocolKittyPlaceholder {
+		e.pendingRaw.WriteString(ansi.DeleteAllKittyImages())
+		e.RequestRepaint()
+	}
+}
 
 // SetRoot sets the root Component (typically a VStack or Container).
 func (e *Engine) SetRoot(root Component) {
@@ -447,14 +483,24 @@ func (e *Engine) RenderNow() {
 	if e.root == nil {
 		return
 	}
+	var raw strings.Builder
+	if e.pendingRaw.Len() > 0 {
+		raw.WriteString(e.pendingRaw.String())
+		e.pendingRaw.Reset()
+	}
 	ctx := RenderContext{
-		Theme:    e.theme,
-		Viewport: e.terminal.Size(),
+		Theme:         e.theme,
+		Viewport:      e.terminal.Size(),
+		ImageProtocol: e.imageProtocol,
+		EmitRaw: func(seq string) {
+			raw.WriteString(seq)
+		},
 	}
 	res := e.renderer.render(e.terminal, e.root, e.overlays, ctx, renderOptions{
 		contentChanged: e.contentChanged,
 		hardwareCursor: e.hardwareCursor,
 		clearOnShrink:  e.clearOnShrink,
+		rawPreamble:    &raw,
 		selection:      &e.selection,
 		search:         &e.search,
 	})
@@ -504,6 +550,10 @@ func (e *Engine) Run(ctx context.Context) error {
 				clean, _ := ansi.StripPromptMarkers(l)
 				dump[i] = ansi.StripMarkers(clean)
 			}
+		}
+		if e.renderer.mode() == ModeFullscreen &&
+			(e.imageProtocol == ansi.ImageProtocolKitty || e.imageProtocol == ansi.ImageProtocolKittyPlaceholder) {
+			_, _ = e.terminal.Write([]byte(ansi.DeleteAllKittyImages()))
 		}
 		e.renderer.leave(e.terminal, dump)
 		_ = e.terminal.Stop()
