@@ -409,3 +409,34 @@ func TestInlineTrailingShrinkLeavesNoGhostRows(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
+	ht := term.NewHeadless(160, 30)
+	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
+	eng.SetRoot(widget.NewText("background transcript line", 0, 0))
+
+	dismissed := false
+	modal := widget.NewBox(widget.NewText("Modal", 0, 0), widget.BoxOptions{Border: widget.BorderRounded})
+	handle := eng.ShowOverlay(modal, tui.OverlayOptions{
+		Anchor:          tui.AnchorCenter,
+		Width:           tui.Percent(80),
+		MaxWidth:        72,
+		BackdropDim:     true,
+		OnBackdropClick: func() { dismissed = true },
+	})
+	eng.RenderNow()
+
+	bounds, ok := handle.Bounds()
+	if !ok || bounds.Width != 72 {
+		t.Fatalf("expected MaxWidth clamp to 72 on 160-col screen, got %+v (ok=%v)", bounds, ok)
+	}
+	if !strings.Contains(ht.RawOutput(), "\x1b[2m") {
+		t.Fatalf("expected BackdropDim to emit SGR dim on underlying rows")
+	}
+
+	// Left click outside the centered modal invokes OnBackdropClick.
+	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 1, ScreenY: 1})
+	if !dismissed {
+		t.Fatalf("expected OnBackdropClick on left click outside overlay")
+	}
+}

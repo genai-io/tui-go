@@ -451,6 +451,21 @@ func ExtractRange(line string, startCol, endCol int) string {
 	return b.String()
 }
 
+// DimLine applies SGR faint/dim (\x1b[2m) across the entire line (re-applying
+// after internal SGR resets) so underlying content softly recedes behind modal
+// overlays. Raw image lines are returned unchanged.
+func DimLine(line string) string {
+	if line == "" || IsImageLine(line) {
+		return line
+	}
+	if !strings.Contains(line, "\x1b[") {
+		return "\x1b[2m" + line
+	}
+	s := strings.ReplaceAll(line, "\x1b[0m", "\x1b[0;2m")
+	s = strings.ReplaceAll(s, "\x1b[m", "\x1b[0;2m")
+	return "\x1b[2m" + s
+}
+
 // OSC52 encodes text into an OSC 52 terminal clipboard write sequence.
 func OSC52(text string) string {
 	encoded := base64.StdEncoding.EncodeToString([]byte(text))

@@ -56,15 +56,18 @@ func UniformMargin(n int) Margin {
 
 // OverlayOptions configures positioning, sizing, focus, and responsive visibility.
 type OverlayOptions struct {
-	Width        Length
-	MinWidth     int
-	MaxHeight    Length
-	Anchor       Anchor
-	OffsetX      int
-	OffsetY      int
-	Margin       Margin
-	Visible      func(termWidth, termHeight int) bool
-	NonCapturing bool // if true, showing the overlay does not steal keyboard focus
+	Width           Length
+	MinWidth        int
+	MaxWidth        int
+	MaxHeight       Length
+	Anchor          Anchor
+	OffsetX         int
+	OffsetY         int
+	Margin          Margin
+	Visible         func(termWidth, termHeight int) bool
+	NonCapturing    bool   // if true, showing the overlay does not steal keyboard focus
+	BackdropDim     bool   // if true, dims underlying viewport rows outside the overlay
+	OnBackdropClick func() // optional callback when left-clicking outside the overlay
 }
 
 // OverlayHandle controls a live overlay on the Engine's overlay stack.
@@ -158,6 +161,9 @@ func resolveOverlayGeometry(entry *overlayEntry, ctx RenderContext, termW, termH
 	}
 	if entry.opts.MinWidth > 0 && w < entry.opts.MinWidth {
 		w = entry.opts.MinWidth
+	}
+	if entry.opts.MaxWidth > 0 && w > entry.opts.MaxWidth {
+		w = entry.opts.MaxWidth
 	}
 	// Never exceed available terminal width — guarantees narrow terminals never wrap-corrupt.
 	w = clampInt(w, 1, availW)
@@ -257,6 +263,18 @@ func compositeOverlays(lines []string, overlays []*overlayEntry, ctx RenderConte
 	}
 
 	vpStart := max(0, len(out)-termH)
+	dimBackdrop := false
+	for _, ol := range rendered {
+		if ol.entry.opts.BackdropDim {
+			dimBackdrop = true
+			break
+		}
+	}
+	if dimBackdrop {
+		for idx := vpStart; idx < len(out); idx++ {
+			out[idx] = ansi.DimLine(out[idx])
+		}
+	}
 	for _, ol := range rendered {
 		for i, oLine := range ol.lines {
 			idx := vpStart + ol.rect.Y + i

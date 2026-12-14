@@ -840,6 +840,22 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 		return
 	}
 
+	// Click landed outside every visible overlay: if a capturing modal overlay
+	// is open, invoke its OnBackdropClick (if set) and absorb the press so we
+	// never accidentally start selecting text behind a modal dialog.
+	if ev.Type == term.MousePress && ev.Button == term.MouseLeft {
+		if top := e.topCapturingOverlay(); top != nil {
+			if top.opts.OnBackdropClick != nil {
+				top.opts.OnBackdropClick()
+				e.RequestRender()
+				return
+			}
+			if top.opts.BackdropDim {
+				return
+			}
+		}
+	}
+
 	// Route through LayoutFrame hit boxes (deepest first).
 	if e.lastFrame == nil {
 		return
