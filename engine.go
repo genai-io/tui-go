@@ -35,7 +35,7 @@ type Options struct {
 
 // Engine is the single-owner TUI runtime. All component state mutations, layout,
 // and terminal writes occur on the Engine's Run goroutine; external goroutines
-// interact safely via Post().
+// update UI state safely via Update().
 type Engine struct {
 	terminal       term.Terminal
 	renderer       renderer
@@ -148,8 +148,8 @@ func (e *Engine) SetTheme(th *theme.Theme) {
 	if th == nil {
 		return
 	}
-	if e.theme != nil && th.Rev <= e.theme.Rev {
-		th = th.WithRev(e.theme.Rev + 1)
+	if e.theme != nil && th.Version <= e.theme.Version {
+		th = th.WithVersion(e.theme.Version + 1)
 	}
 	e.theme = th
 	InvalidateTree(e.root)
@@ -275,22 +275,23 @@ func (e *Engine) topCapturingOverlay() *overlayEntry {
 	return best
 }
 
-// RequestRender schedules a frame where component output may have changed.
+// RequestRender schedules a frame where component content may have changed.
 func (e *Engine) RequestRender() {
 	e.renderDirty = true
 	e.contentChanged = true
 }
 
-// RequestViewRender schedules a frame where component output did not change
-// (e.g., scroll position changed), allowing AltScreenBackend to reuse the
-// previous frame's LayoutRenderCache in O(viewport).
-func (e *Engine) RequestViewRender() {
+// RequestRepaint schedules a frame where only viewport state changed (such as
+// scroll offset, selection, or search), reusing cached component output in
+// O(viewport).
+func (e *Engine) RequestRepaint() {
 	e.renderDirty = true
 }
 
-// Post safely enqueues fn to run on the Engine's single UI goroutine.
-// Safe to call from any goroutine (LLM stream readers, timers, workers).
-func (e *Engine) Post(fn func()) {
+// Update safely schedules fn to run on the Engine's single UI goroutine.
+// Call this from background goroutines (LLM streams, timers, workers) to mutate
+// component state without locks.
+func (e *Engine) Update(fn func()) {
 	if fn == nil {
 		return
 	}
@@ -318,7 +319,7 @@ func (e *Engine) ClearSelection() {
 		return
 	}
 	e.selection.clear()
-	e.RequestViewRender()
+	e.RequestRepaint()
 }
 
 // CopySelection copies the active fullscreen text selection to the clipboard
@@ -342,7 +343,7 @@ func (e *Engine) StartSearch() {
 		return
 	}
 	e.search.open()
-	e.RequestViewRender()
+	e.RequestRepaint()
 }
 
 // CloseSearch dismisses the fullscreen in-page search bar.
@@ -351,7 +352,7 @@ func (e *Engine) CloseSearch() {
 		return
 	}
 	e.search.close()
-	e.RequestViewRender()
+	e.RequestRepaint()
 }
 
 // SearchActive reports whether fullscreen in-page search is currently open.
@@ -405,7 +406,7 @@ func (e *Engine) jumpPrompt(dir int) bool {
 		return false
 	}
 	sv.ScrollTo(target)
-	e.RequestViewRender()
+	e.RequestRepaint()
 	return true
 }
 
@@ -422,8 +423,8 @@ func (e *Engine) Suspend() {
 	_ = e.terminal.Stop()
 	term.SuspendProcess()
 	_ = e.terminal.Start(
-		func(data []byte) { e.Post(func() { e.handleRawInput(data) }) },
-		func(_ term.Size) { e.Post(func() { e.RequestRender() }) },
+		func(data []byte) { e.Update(func() { e.handleRawInput(data) }) },
+		func(_ term.Size) { e.Update(func() { e.RequestRender() }) },
 	)
 	e.renderer.enter(e.terminal, e.mouseEnabled)
 	e.RequestRender()
@@ -470,10 +471,10 @@ func (e *Engine) RenderNow() {
 func (e *Engine) Run(ctx context.Context) error {
 	if err := e.terminal.Start(
 		func(data []byte) {
-			e.Post(func() { e.handleRawInput(data) })
+			e.Update(func() { e.handleRawInput(data) })
 		},
 		func(sz term.Size) {
-			e.Post(func() {
+			e.Update(func() {
 				e.RequestRender()
 			})
 		},
@@ -497,7 +498,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		if panicked == nil && e.renderer.mode() == ModeFullscreen && e.exitOutput == ExitDumpTranscript && e.root != nil {
 			size := e.terminal.Size()
 			ctx := RenderContext{Theme: e.theme, Viewport: size}
-			raw := e.root.Render(ctx, max(1, size.Width)).Items
+			raw := e.root.Render(ctx, max(1, size.Width)).Rows
 			dump = make([]string, len(raw))
 			for i, l := range raw {
 				clean, _ := ansi.StripPromptMarkers(l)
@@ -603,7 +604,7 @@ func (e *Engine) dispatchEvent(ev term.Event) {
 			}
 			if handled, needRender := e.search.handleKey(msg, e.primaryDocLines(), sv); handled {
 				if needRender {
-					e.RequestViewRender()
+					e.RequestRepaint()
 				}
 				return
 			}
@@ -647,11 +648,11 @@ func (e *Engine) dispatchEvent(ev term.Event) {
 			switch msg.Code {
 			case term.KeyPgUp:
 				if sv.ScrollBy(-page) != 0 {
-					e.RequestViewRender()
+					e.RequestRepaint()
 				}
 			case term.KeyPgDown:
 				if sv.ScrollBy(page) != 0 {
-					e.RequestViewRender()
+					e.RequestRepaint()
 				}
 			}
 		}
@@ -695,7 +696,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 			target := e.scrollbarDrag.scrollForRow(ev.ScreenY)
 			if target != e.scrollbarDrag.sv.ScrollTop() {
 				e.scrollbarDrag.sv.ScrollTo(target)
-				e.RequestViewRender()
+				e.RequestRepaint()
 			}
 		case term.MouseRelease:
 			e.scrollbarDrag = nil
@@ -717,7 +718,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 		}
 		if pt, ok := e.screenToDocPointClamped(ev.ScreenX, ev.ScreenY); ok {
 			e.selection.dragTo(pt, e.primaryDocLines())
-			e.RequestViewRender()
+			e.RequestRepaint()
 		}
 		if ev.Type == term.MouseRelease {
 			e.selection.endDrag()
@@ -731,7 +732,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 			if e.copyOnSelect && e.selection.active {
 				e.CopySelection()
 			}
-			e.RequestViewRender()
+			e.RequestRepaint()
 		}
 		return
 	}
@@ -812,7 +813,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 				}
 				e.scrollbarDrag = drag
 				sv.ScrollTo(drag.scrollForRow(ev.ScreenY))
-				e.RequestViewRender()
+				e.RequestRepaint()
 				return
 			}
 		}
@@ -852,7 +853,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 				e.pressedURL = ansi.LinkAt(docLines[pt.Row], pt.Col)
 			}
 			e.selection.startPress(pt, docLines, time.Now())
-			e.RequestViewRender()
+			e.RequestRepaint()
 			return
 		}
 		if e.selection.active {
@@ -866,7 +867,7 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 		for _, box := range path {
 			if box.ScrollView != nil {
 				if box.ScrollView.ScrollBy(delta) != 0 {
-					e.RequestViewRender()
+					e.RequestRepaint()
 				}
 				return
 			}

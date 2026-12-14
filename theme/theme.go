@@ -81,12 +81,12 @@ func (c Color) ANSI(fg bool, profile Profile) string {
 }
 
 // Theme is an immutable snapshot of semantic colors. Swapping to a new Theme
-// with a higher Rev invalidates cached component renders cleanly.
+// with a higher Version invalidates cached component renders cleanly.
 type Theme struct {
 	Name       string
 	Appearance Appearance
 	Profile    Profile
-	Rev        uint64
+	Version    uint64
 
 	Text           Color
 	TextBright     Color
@@ -107,18 +107,18 @@ type Theme struct {
 }
 
 // WithProfile returns a copy of the theme with the given color profile and a
-// bumped revision.
+// bumped Version.
 func (t *Theme) WithProfile(p Profile) *Theme {
 	cp := *t
 	cp.Profile = p
-	cp.Rev++
+	cp.Version++
 	return &cp
 }
 
-// WithRev returns a shallow copy with an explicit revision number.
-func (t *Theme) WithRev(rev uint64) *Theme {
+// WithVersion returns a shallow copy with an explicit Version number.
+func (t *Theme) WithVersion(version uint64) *Theme {
 	cp := *t
-	cp.Rev = rev
+	cp.Version = version
 	return &cp
 }
 
@@ -167,7 +167,7 @@ func DefaultDark() *Theme {
 		Name:           "dark",
 		Appearance:     AppearanceDark,
 		Profile:        DetectProfile(),
-		Rev:            1,
+		Version:        1,
 		Text:           Hex("#D8E2F0"),
 		TextBright:     Hex("#F1F5F9"),
 		Muted:          Hex("#9AAEC4"),
@@ -195,7 +195,7 @@ func DefaultLight() *Theme {
 		Name:           "light",
 		Appearance:     AppearanceLight,
 		Profile:        DetectProfile(),
-		Rev:            2,
+		Version:        2,
 		Text:           Hex("#1F2937"),
 		TextBright:     Hex("#0F172A"),
 		Muted:          Hex("#475569"),

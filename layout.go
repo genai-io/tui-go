@@ -124,7 +124,7 @@ func (v *VStack) Children() []Component {
 func (v *VStack) Render(ctx RenderContext, width int) Lines {
 	entries := visibleFlexItems(v.items, ctx.Viewport)
 	var out []string
-	var rev uint64
+	var version uint64
 	for i, entry := range entries {
 		if i > 0 && v.gap > 0 {
 			for g := 0; g < v.gap; g++ {
@@ -132,13 +132,13 @@ func (v *VStack) Render(ctx RenderContext, width int) Lines {
 			}
 		}
 		child := entry.Component.Render(ctx, width)
-		out = append(out, child.Items...)
-		rev = rev*31 + child.Rev + uint64(len(child.Items))
+		out = append(out, child.Rows...)
+		version = version*31 + child.Version + uint64(len(child.Rows))
 	}
 	if out == nil {
 		out = []string{}
 	}
-	return Lines{Items: out, Width: width, Rev: rev}
+	return Lines{Rows: out, Width: width, Version: version}
 }
 
 // HStack lays out children horizontally with Flex grow/shrink/min/max constraints.
@@ -172,7 +172,7 @@ func (h *HStack) Children() []Component {
 // Render renders the HStack standalone into a horizontal composition of rows.
 func (h *HStack) Render(ctx RenderContext, width int) Lines {
 	frame := RenderLayoutFrame(ctx, h, width, 0, nil)
-	return Lines{Items: frame.Lines, Width: width, Rev: frame.Rev}
+	return Lines{Rows: frame.Lines, Width: width, Version: frame.Version}
 }
 
 // Rect is an axis-aligned rectangle in zero-based terminal cell coordinates.
@@ -218,7 +218,7 @@ type LayoutFrame struct {
 	Lines             []string
 	PrimaryScrollView *ScrollView
 	Cache             FrameCache
-	Rev               uint64
+	Version           uint64
 }
 
 // HitTest returns the chain of LayoutBoxes covering (x, y), deepest first.
@@ -246,7 +246,7 @@ type layoutContext struct {
 	cache             FrameCache
 	reusable          FrameCache
 	primaryScrollView *ScrollView
-	rev               uint64
+	version           uint64
 }
 
 func (lc *layoutContext) renderCached(comp Component, width int) Lines {
@@ -267,11 +267,11 @@ func (lc *layoutContext) renderCached(comp Component, width int) Lines {
 			}
 		}
 	}
-	if lines.Items == nil {
+	if lines.Rows == nil {
 		lines = comp.Render(lc.renderCtx, safeW)
 	}
 	byW[safeW] = lines
-	lc.rev = lc.rev*31 + lines.Rev + uint64(len(lines.Items))
+	lc.version = lc.version*31 + lines.Version + uint64(len(lines.Rows))
 	return lines
 }
 
@@ -310,7 +310,7 @@ func RenderLayoutFrame(ctx RenderContext, root Component, width, height int, reu
 		Lines:             canvas,
 		PrimaryScrollView: lc.primaryScrollView,
 		Cache:             lc.cache,
-		Rev:               lc.rev,
+		Version:           lc.version,
 	}
 }
 
@@ -318,7 +318,7 @@ func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int,
 	safeW := max(1, width)
 	provider, isLayout := comp.(LayoutProvider)
 	if !isLayout {
-		lines := lc.renderCached(comp, safeW).Items
+		lines := lc.renderCached(comp, safeW).Rows
 		allocH := len(lines)
 		if boundedH {
 			allocH = max(0, height)
@@ -369,7 +369,7 @@ func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int,
 		boxClip := intersectRect(clip, rect)
 		translateBox(childBox, -sv.scrollTop)
 		updateClips(childBox, intersectRect(boxClip, Rect{X: x, Y: y, Width: cw, Height: vpH}))
-		scrollLines := lc.renderCached(sv.child, cw).Items
+		scrollLines := lc.renderCached(sv.child, cw).Rows
 		return &LayoutBox{
 			Component:   comp,
 			Rect:        rect,
@@ -506,11 +506,11 @@ func measureHeight(lc *layoutContext, comp Component, width int) int {
 			return measureHeight(lc, node.scroll.child, width)
 		}
 	}
-	return len(lc.renderCached(comp, width).Items)
+	return len(lc.renderCached(comp, width).Rows)
 }
 
 func measureWidth(lc *layoutContext, comp Component, width int) int {
-	lines := lc.renderCached(comp, width).Items
+	lines := lc.renderCached(comp, width).Rows
 	maxW := 0
 	for _, l := range lines {
 		if w := ansi.Width(l); w > maxW {

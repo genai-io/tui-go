@@ -27,7 +27,7 @@ type SelectListOptions struct {
 
 // SelectList is a keyboard & mouse navigable, optionally filterable list.
 type SelectList struct {
-	tui.RenderCache
+	tui.Cache
 	items      []SelectItem
 	filtered   []SelectItem
 	query      []rune
@@ -187,7 +187,7 @@ func (s *SelectList) HandleMouse(m term.MouseEvent) tui.MouseResult {
 }
 
 func (s *SelectList) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cached(ctx, width, func(w int) []string {
+	return s.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		var out []string
 
@@ -197,14 +197,14 @@ func (s *SelectList) Render(ctx tui.RenderContext, width int) tui.Lines {
 			if q == "" {
 				placeholder := th.Fg(th.Dim, "Type to filter…")
 				if s.focused {
-					searchLine = th.Fg(th.Accent, "⌕ ") + ansi.CursorMarker + ansi.RenderFakeCursor(" ") + placeholder
+					searchLine = th.Fg(th.Accent, "⌕ ") + ansi.CursorMarker + ansi.SoftCursor(" ") + placeholder
 				} else {
 					searchLine = th.Fg(th.Accent, "⌕ ") + placeholder
 				}
 			} else {
 				count := th.Fg(th.Dim, fmt.Sprintf(" (%d/%d)", len(s.filtered), len(s.items)))
 				if s.focused {
-					searchLine = th.Fg(th.Accent, "⌕ ") + th.Fg(th.TextBright, q) + ansi.CursorMarker + ansi.RenderFakeCursor(" ") + count
+					searchLine = th.Fg(th.Accent, "⌕ ") + th.Fg(th.TextBright, q) + ansi.CursorMarker + ansi.SoftCursor(" ") + count
 				} else {
 					searchLine = th.Fg(th.Accent, "⌕ ") + th.Fg(th.TextBright, q) + count
 				}

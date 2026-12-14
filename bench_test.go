@@ -58,7 +58,7 @@ func BenchmarkFullscreenScroll5000Lines(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		sv.ScrollTo((i * 3) % 4900)
-		eng.RequestViewRender()
+		eng.RequestRepaint()
 		eng.RenderNow()
 	}
 }

@@ -6,7 +6,7 @@ import (
 )
 
 func TestWidthAndMarkers(t *testing.T) {
-	s := "\x1b[32m你好\x1b[0m" + CursorMarker + RenderFakeCursor("a")
+	s := "\x1b[32m你好\x1b[0m" + CursorMarker + SoftCursor("a")
 	if got := Width(s); got != 5 {
 		t.Fatalf("Width = %d, want 5", got)
 	}
@@ -33,18 +33,18 @@ func TestCompositeASCIIAndCJK(t *testing.T) {
 	}
 }
 
-func TestExtractCursorAndResolveFakeCursor(t *testing.T) {
+func TestExtractCursorAndResolveSoftCursor(t *testing.T) {
 	lines := []string{
 		"header",
-		"你好" + CursorMarker + RenderFakeCursor("世") + "界",
+		"你好" + CursorMarker + SoftCursor("世") + "界",
 	}
-	resolvedHW := ResolveFakeCursors(lines, true)
+	resolvedHW := ResolveSoftCursors(lines, true)
 	if strings.Contains(resolvedHW[1], "\x1b[7m") {
-		t.Fatalf("hardware cursor should suppress fake reverse video: %q", resolvedHW[1])
+		t.Fatalf("hardware cursor should suppress software reverse video: %q", resolvedHW[1])
 	}
-	resolvedFake := ResolveFakeCursors(lines, false)
-	if !strings.Contains(resolvedFake[1], "\x1b[7m世\x1b[27m") {
-		t.Fatalf("expected reverse video fake cursor, got %q", resolvedFake[1])
+	resolvedSoft := ResolveSoftCursors(lines, false)
+	if !strings.Contains(resolvedSoft[1], "\x1b[7m世\x1b[27m") {
+		t.Fatalf("expected reverse video software cursor, got %q", resolvedSoft[1])
 	}
 
 	clean, pos := ExtractCursor(resolvedHW, 2)

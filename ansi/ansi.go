@@ -20,10 +20,10 @@ const (
 	// and strips it to position the terminal's hardware cursor (critical for IME).
 	CursorMarker = "\x1b_tui:c\x07"
 
-	// FakeCursorStart and FakeCursorEnd wrap a cursor cell so the renderer can
+	// SoftCursorStart and SoftCursorEnd wrap a cursor cell so the renderer can
 	// either draw it in reverse video or hide it when the hardware cursor is active.
-	FakeCursorStart = "\x1b_tui:fc\x07"
-	FakeCursorEnd   = "\x1b_tui:/fc\x07"
+	SoftCursorStart = "\x1b_tui:sc\x07"
+	SoftCursorEnd   = "\x1b_tui:/sc\x07"
 
 	// PromptStartMarker is an OSC 133;A marker components may prepend to the
 	// first line of a user prompt so fullscreen prompt navigation can jump
@@ -48,19 +48,20 @@ type CursorPosition struct {
 	Col int
 }
 
-// RenderFakeCursor wraps text in fake-cursor markers.
-func RenderFakeCursor(text string) string {
-	return FakeCursorStart + text + FakeCursorEnd
+// SoftCursor wraps text in software-cursor markers so the renderer draws it in
+// reverse video unless the terminal's hardware cursor is active on that cell.
+func SoftCursor(text string) string {
+	return SoftCursorStart + text + SoftCursorEnd
 }
 
-// StripMarkers removes internal cursor and fake-cursor APC markers.
+// StripMarkers removes internal cursor and software-cursor APC markers.
 func StripMarkers(s string) string {
 	if !strings.Contains(s, "\x1b_tui:") {
 		return s
 	}
 	s = strings.ReplaceAll(s, CursorMarker, "")
-	s = strings.ReplaceAll(s, FakeCursorStart, "")
-	s = strings.ReplaceAll(s, FakeCursorEnd, "")
+	s = strings.ReplaceAll(s, SoftCursorStart, "")
+	s = strings.ReplaceAll(s, SoftCursorEnd, "")
 	return s
 }
 
@@ -147,7 +148,7 @@ func Slice(s string, startCol, endCol int) string {
 				}
 				continue
 			}
-			if seq == FakeCursorStart || seq == FakeCursorEnd {
+			if seq == SoftCursorStart || seq == SoftCursorEnd {
 				continue
 			}
 			// Track active SGR/OSC sequences before startCol so styles carry in.
@@ -452,13 +453,13 @@ func StripPromptMarkers(line string) (clean string, promptStart bool) {
 	return rest, promptStart
 }
 
-// ResolveFakeCursors replaces FakeCursorStart..FakeCursorEnd markers with reverse
-// video, or strips reverse video directly after CursorMarker when hardwareCursor
-// is enabled (since the terminal itself draws the cursor at that cell).
-func ResolveFakeCursors(lines []string, hardwareCursor bool) []string {
+// ResolveSoftCursors replaces SoftCursorStart..SoftCursorEnd markers with
+// reverse video, or strips reverse video directly after CursorMarker when
+// hardwareCursor is enabled (since the terminal itself draws the cursor there).
+func ResolveSoftCursors(lines []string, hardwareCursor bool) []string {
 	changed := false
 	for _, l := range lines {
-		if strings.Contains(l, FakeCursorStart) {
+		if strings.Contains(l, SoftCursorStart) {
 			changed = true
 			break
 		}
@@ -468,29 +469,29 @@ func ResolveFakeCursors(lines []string, hardwareCursor bool) []string {
 	}
 	out := make([]string, len(lines))
 	for i, l := range lines {
-		out[i] = ResolveFakeCursorLine(l, hardwareCursor)
+		out[i] = ResolveSoftCursorLine(l, hardwareCursor)
 	}
 	return out
 }
 
-// ResolveFakeCursorLine resolves fake cursor markers on a single line.
-func ResolveFakeCursorLine(line string, hardwareCursor bool) string {
-	if !strings.Contains(line, FakeCursorStart) {
+// ResolveSoftCursorLine resolves software-cursor markers on a single line.
+func ResolveSoftCursorLine(line string, hardwareCursor bool) string {
+	if !strings.Contains(line, SoftCursorStart) {
 		return line
 	}
 	var b strings.Builder
 	b.Grow(len(line))
 	rest := line
 	for {
-		idx := strings.Index(rest, FakeCursorStart)
+		idx := strings.Index(rest, SoftCursorStart)
 		if idx < 0 {
 			b.WriteString(rest)
 			break
 		}
 		prefix := rest[:idx]
 		b.WriteString(prefix)
-		afterStart := rest[idx+len(FakeCursorStart):]
-		endIdx := strings.Index(afterStart, FakeCursorEnd)
+		afterStart := rest[idx+len(SoftCursorStart):]
+		endIdx := strings.Index(afterStart, SoftCursorEnd)
 		if endIdx < 0 {
 			b.WriteString(afterStart)
 			break
@@ -503,7 +504,7 @@ func ResolveFakeCursorLine(line string, hardwareCursor bool) string {
 			b.WriteString(cell)
 			b.WriteString("\x1b[27m")
 		}
-		rest = afterStart[endIdx+len(FakeCursorEnd):]
+		rest = afterStart[endIdx+len(SoftCursorEnd):]
 	}
 	return b.String()
 }

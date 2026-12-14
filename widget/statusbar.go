@@ -20,7 +20,7 @@ type StatusSegment struct {
 // and a right-aligned cluster of priority-ranked segments that drop cleanly
 // under width pressure instead of truncating mid-word.
 type StatusBar struct {
-	tui.RenderCache
+	tui.Cache
 	left      func(*theme.Theme) string
 	segments  []StatusSegment
 	separator string
@@ -42,7 +42,7 @@ func (s *StatusBar) SetSegments(segs ...StatusSegment) {
 }
 
 func (s *StatusBar) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cached(ctx, width, func(w int) []string {
+	return s.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		left := ""
 		if s.left != nil {

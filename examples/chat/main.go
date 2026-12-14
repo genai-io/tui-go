@@ -98,13 +98,13 @@ func main() {
 					}
 					acc.WriteString(w)
 					snapshot := acc.String()
-					app.Post(func() {
+					app.Update(func() {
 						spinner.Tick()
 						reply.SetText(snapshot)
 						app.RequestRender()
 					})
 				}
-				app.Post(func() {
+				app.Update(func() {
 					spinnerActive = false
 					spinner.SetLabel("")
 					app.RequestRender()
@@ -181,10 +181,10 @@ func main() {
 					refreshStatus()
 				case "top":
 					transcript.ScrollToStart()
-					app.RequestViewRender()
+					app.RequestRepaint()
 				case "bottom":
 					transcript.ScrollToEnd()
-					app.RequestViewRender()
+					app.RequestRepaint()
 				case "clear":
 					doc.Clear()
 					app.RequestRender()

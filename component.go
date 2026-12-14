@@ -11,13 +11,13 @@ import (
 
 // Lines holds a component's rendered rows for a specific width.
 //
-// Callers must treat Items as read-only: components return cached slices across
-// frames, and parent containers use (Width, Rev) to skip rebuilding unchanged
-// subtrees in O(1).
+// Callers must treat Rows as read-only: components return cached slices across
+// frames, and parent containers use (Width, Version) to skip rebuilding
+// unchanged subtrees in O(1).
 type Lines struct {
-	Items []string
-	Width int
-	Rev   uint64
+	Rows    []string
+	Width   int
+	Version uint64
 }
 
 // RenderContext carries immutable frame-wide state down the component tree.
@@ -102,56 +102,55 @@ func InvalidateTree(c Component) {
 	}
 }
 
-// RenderCache can be embedded in any component to get zero-boilerplate caching
-// keyed by (width, theme.Rev) plus monotonic revision tracking for parent
-// skip-copy.
-type RenderCache struct {
-	last     Lines
-	themeRev uint64
-	dirty    bool
-	rev      uint64
+// Cache can be embedded in any component to cache rendered Lines by
+// (width, theme.Version) and automatically bump Version when rebuilt.
+type Cache struct {
+	last         Lines
+	themeVersion uint64
+	dirty        bool
+	version      uint64
 }
 
-// Invalidate marks the cached output stale so the next Cached call recomputes it.
-func (c *RenderCache) Invalidate() {
+// Invalidate marks the cached output stale so the next Render call recomputes it.
+func (c *Cache) Invalidate() {
 	c.dirty = true
 }
 
-// Cached returns the cached Lines if width and themeRev match and the
-// component has not been invalidated; otherwise it invokes build(width) and
-// bumps Rev.
-func (c *RenderCache) Cached(ctx RenderContext, width int, build func(width int) []string) Lines {
-	tRev := ctx.ThemeOrDefault().Rev
-	if !c.dirty && c.last.Items != nil && c.last.Width == width && c.themeRev == tRev {
+// Render returns the cached Lines if width and theme.Version match and the
+// cache has not been invalidated; otherwise it invokes build(width) and bumps
+// Version.
+func (c *Cache) Render(ctx RenderContext, width int, build func(width int) []string) Lines {
+	tVer := ctx.ThemeOrDefault().Version
+	if !c.dirty && c.last.Rows != nil && c.last.Width == width && c.themeVersion == tVer {
 		return c.last
 	}
-	c.rev++
-	items := build(width)
-	if items == nil {
-		items = []string{}
+	c.version++
+	rows := build(width)
+	if rows == nil {
+		rows = []string{}
 	}
-	c.last = Lines{Items: items, Width: width, Rev: c.rev}
-	c.themeRev = tRev
+	c.last = Lines{Rows: rows, Width: width, Version: c.version}
+	c.themeVersion = tVer
 	c.dirty = false
 	return c.last
 }
 
 // childKey records a child's last rendered identity for O(1) subtree reuse.
 type childKey struct {
-	comp  Component
-	rev   uint64
-	width int
-	count int
+	comp    Component
+	version uint64
+	width   int
+	count   int
 }
 
 // Container stacks child components vertically and reuses its concatenated line
-// slice whenever all children return unchanged (Width, Rev) pairs.
+// slice whenever all children return unchanged (Width, Version) pairs.
 type Container struct {
 	children []Component
 	prevKeys []childKey
 	parts    []Lines // reused across Render calls to avoid per-frame slice allocs
 	cached   Lines
-	rev      uint64
+	version  uint64
 	dirty    bool
 }
 
@@ -197,11 +196,11 @@ func (c *Container) Invalidate() {
 
 func (c *Container) Render(ctx RenderContext, width int) Lines {
 	if len(c.children) == 0 {
-		if !c.dirty && c.cached.Width == width && len(c.cached.Items) == 0 && c.cached.Items != nil {
+		if !c.dirty && c.cached.Width == width && len(c.cached.Rows) == 0 && c.cached.Rows != nil {
 			return c.cached
 		}
-		c.rev++
-		c.cached = Lines{Items: []string{}, Width: width, Rev: c.rev}
+		c.version++
+		c.cached = Lines{Rows: []string{}, Width: width, Version: c.version}
 		c.prevKeys = c.prevKeys[:0]
 		c.dirty = false
 		return c.cached
@@ -218,10 +217,10 @@ func (c *Container) Render(ctx RenderContext, width int) Lines {
 	for i, ch := range c.children {
 		part := ch.Render(ctx, width)
 		c.parts[i] = part
-		total += len(part.Items)
+		total += len(part.Rows)
 		if unchanged {
 			k := c.prevKeys[i]
-			if k.comp != ch || k.rev != part.Rev || k.width != part.Width || k.count != len(part.Items) {
+			if k.comp != ch || k.version != part.Version || k.width != part.Width || k.count != len(part.Rows) {
 				unchanged = false
 			}
 		}
@@ -238,16 +237,16 @@ func (c *Container) Render(ctx RenderContext, width int) Lines {
 		c.prevKeys = c.prevKeys[:len(c.children)]
 	}
 	for i, part := range c.parts {
-		out = append(out, part.Items...)
+		out = append(out, part.Rows...)
 		c.prevKeys[i] = childKey{
-			comp:  c.children[i],
-			rev:   part.Rev,
-			width: part.Width,
-			count: len(part.Items),
+			comp:    c.children[i],
+			version: part.Version,
+			width:   part.Width,
+			count:   len(part.Rows),
 		}
 	}
-	c.rev++
-	c.cached = Lines{Items: out, Width: width, Rev: c.rev}
+	c.version++
+	c.cached = Lines{Rows: out, Width: width, Version: c.version}
 	c.dirty = false
 	return c.cached
 }

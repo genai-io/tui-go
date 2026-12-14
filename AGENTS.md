@@ -19,10 +19,12 @@ Use one canonical term per concept everywhere:
 |---|---|---|
 | Screen mode | `Fullscreen`, `Inline` | `Alt`/`Main` in public APIs |
 | Viewport / box geometry | `Rect{X, Y, Width, Height}`, `Size{Width, Height}` | `W`/`H`, `Row`/`Col` alongside `X`/`Y` |
-| Render output | `Lines{Items, Width, Rev}` | `Rows`, `Output`, `Buffer` |
+| Render output | `Lines{Rows, Width, Version}` | `Items`, `Rev`, `Buffer` |
 | Responsive size spec | `Length` (`Fixed`, `Percent`) | `SizeValue`, `Pct` |
 | Config structs / option funcs | `<Type>Options`, `<Type>Option` | `Cfg`, `Params`, `Opt` |
-| Cache invalidation | `Invalidate`, `RenderCache` | `Reset`, `Dirty`, `ClearCache` |
+| Per-component line cache | `Cache` (`c.Cache.Render(...)`, `Invalidate()`) | `RenderCache`, `Cached`, `Dirty` |
+| UI-thread cross-goroutine call | `Engine.Update(func())` | `Post`, `Send`, `Invoke` |
+| Render vs viewport repaint | `RequestRender()`, `RequestRepaint()` | `RequestViewRender()` |
 | Focus / visibility getters | `Focused()`, `Hidden()`, `FollowingEnd()` | `IsFocused()`, `GetHidden()` |
 | Component reference field | `Component` | `Comp`, `ChildComp` |
 
@@ -51,7 +53,7 @@ Use one canonical term per concept everywhere:
    - Never repeat a word inside a compound identifier (e.g., use
      `fullscreenRenderer`, not `fullscreenScreen`; use `Margin`, not
      `OverlayMargin` inside `OverlayOptions`).
-   - Use struct embedding (`RenderCache`) for shared mechanics instead of
+   - Use struct embedding (`Cache`) for shared mechanics instead of
      emulating class inheritance.
    - Exported struct fields and internal type names use full, clear words —
      never random abbreviations (`Width`, `Height`, `Component`, `Options`,
@@ -86,13 +88,13 @@ Keep direct dependencies strictly minimal, like `pi-tui`:
 ## 3. Core Architectural Invariants
 
 - **Line-based differential rendering**: Components return read-only
-  `Lines{Items, Width, Rev}`. Do not introduce a 2D cell buffer.
+  `Lines{Rows, Width, Version}`. Do not introduce a 2D cell buffer.
 - **Top-down width**: Every `Component.Render(ctx, width)` receives its current
   column budget directly; components never cache stale terminal dimensions across
   resizes.
 - **Single-owner UI goroutine**: All component state, layout, and terminal
   writes run on `Engine.Run`'s goroutine; background goroutines communicate via
-  `Engine.Post`.
+  `Engine.Update`.
 - **Dual backends, one tree**: `ModeFullscreen` and `ModeInline` share the exact
   same component tree and support runtime switching.
 - **Universal IME cursor**: Focused inputs emit `ansi.CursorMarker`; the engine

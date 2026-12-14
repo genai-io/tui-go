@@ -19,18 +19,18 @@ type MarkdownOptions struct {
 }
 
 type mdBlockCacheKey struct {
-	raw      string
-	width    int
-	themeRev uint64
+	raw          string
+	width        int
+	themeVersion uint64
 }
 
 // Markdown renders CommonMark-style prose, headings, lists, blockquotes,
 // inline styles, OSC 8 links, fenced code blocks, and width-adaptive tables.
 //
-// Each top-level block is cached independently by (content, width, theme.Rev),
+// Each top-level block is cached independently by (content, width, theme.Version),
 // so streaming updates via Append or SetText only re-render the trailing block.
 type Markdown struct {
-	tui.RenderCache
+	tui.Cache
 	source      string
 	highlighter CodeHighlighter
 	padX        int
@@ -66,7 +66,7 @@ func (m *Markdown) Append(delta string) {
 }
 
 func (m *Markdown) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return m.Cached(ctx, width, func(w int) []string {
+	return m.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		innerW := max(1, w-2*m.padX)
 		pad := strings.Repeat(" ", m.padX)
@@ -86,7 +86,7 @@ func (m *Markdown) Render(ctx tui.RenderContext, width int) tui.Lines {
 			if i > 0 {
 				out = append(out, "")
 			}
-			key := mdBlockCacheKey{raw: blk.raw, width: innerW, themeRev: th.Rev}
+			key := mdBlockCacheKey{raw: blk.raw, width: innerW, themeVersion: th.Version}
 			rendered, ok := m.blockCache[key]
 			if !ok {
 				rendered = renderMarkdownBlock(blk, innerW, th, m.highlighter)

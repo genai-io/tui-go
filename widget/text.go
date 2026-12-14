@@ -15,7 +15,7 @@ import (
 // When created via NewThemedText, its content is built from the active Theme on
 // render so theme switches re-color it automatically.
 type Text struct {
-	tui.RenderCache
+	tui.Cache
 	content string
 	builder func(*theme.Theme) string
 	padX    int
@@ -43,7 +43,7 @@ func (t *Text) SetText(s string) {
 }
 
 func (t *Text) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return t.Cached(ctx, width, func(w int) []string {
+	return t.Cache.Render(ctx, width, func(w int) []string {
 		raw := t.content
 		if t.builder != nil {
 			raw = t.builder(ctx.ThemeOrDefault())
@@ -67,7 +67,7 @@ func (t *Text) Render(ctx tui.RenderContext, width int) tui.Lines {
 
 // TruncatedText renders a single line truncated cleanly to fit width.
 type TruncatedText struct {
-	tui.RenderCache
+	tui.Cache
 	content string
 	builder func(*theme.Theme) string
 	padX    int
@@ -88,7 +88,7 @@ func (t *TruncatedText) SetText(s string) {
 }
 
 func (t *TruncatedText) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return t.Cached(ctx, width, func(w int) []string {
+	return t.Cache.Render(ctx, width, func(w int) []string {
 		raw := t.content
 		if t.builder != nil {
 			raw = t.builder(ctx.ThemeOrDefault())
@@ -103,7 +103,7 @@ func (t *TruncatedText) Render(ctx tui.RenderContext, width int) tui.Lines {
 
 // Spacer emits N empty lines.
 type Spacer struct {
-	tui.RenderCache
+	tui.Cache
 	lines int
 }
 
@@ -112,21 +112,21 @@ func NewSpacer(lines int) *Spacer {
 }
 
 func (s *Spacer) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cached(ctx, width, func(_ int) []string {
+	return s.Cache.Render(ctx, width, func(_ int) []string {
 		return make([]string, s.lines)
 	})
 }
 
 // Rule draws a full-width horizontal divider line.
 type Rule struct {
-	tui.RenderCache
+	tui.Cache
 	char string
 }
 
 func NewRule() *Rule { return &Rule{char: "─"} }
 
 func (r *Rule) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return r.Cached(ctx, width, func(w int) []string {
+	return r.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		ch := r.char
 		if ch == "" {

@@ -150,7 +150,7 @@ func (s *ScrollView) updateGeometry(contentHeight, viewportHeight int) {
 // child document so terminal scrollback owns scrolling).
 func (s *ScrollView) Render(ctx RenderContext, width int) Lines {
 	if s.child == nil {
-		return Lines{Items: []string{}, Width: width}
+		return Lines{Rows: []string{}, Width: width}
 	}
 	return s.child.Render(ctx, width)
 }

@@ -166,7 +166,7 @@ func applySearchHighlights(screen []string, frame *LayoutFrame, search *searchSt
 		barW := min(36, max(12, frame.Width-2))
 		query := string(search.query)
 		label := th.Style().Fg(th.Accent).Bold().Render(" / ") +
-			th.Fg(th.TextBright, query) + ansi.CursorMarker + ansi.RenderFakeCursor(" ") +
+			th.Fg(th.TextBright, query) + ansi.CursorMarker + ansi.SoftCursor(" ") +
 			th.Fg(th.Dim, "  "+count+" ")
 		bar := th.Style().Bg(th.SurfaceBg).Render(ansi.PadRight(label, barW))
 		startCol := max(0, frame.Width-barW-1)

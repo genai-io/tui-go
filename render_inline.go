@@ -82,7 +82,7 @@ func (r *inlineRenderer) render(
 	h := max(1, size.Height)
 	ctx.Viewport = term.Size{Width: w, Height: h}
 
-	rawLines := root.Render(ctx, w).Items
+	rawLines := root.Render(ctx, w).Rows
 
 	// Rows above the bottom viewport only depend on their own component line.
 	pureRows := max(0, len(rawLines)-h)
@@ -94,7 +94,7 @@ func (r *inlineRenderer) render(
 			continue
 		}
 		clean, _ := ansi.StripPromptMarkers(rawLines[i])
-		lines[i] = ansi.ResolveFakeCursorLine(clean, opts.hardwareCursor)
+		lines[i] = ansi.ResolveSoftCursorLine(clean, opts.hardwareCursor)
 	}
 
 	var overlayLayouts []overlayLayout

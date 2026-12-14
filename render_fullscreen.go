@@ -112,13 +112,13 @@ func (r *fullscreenRenderer) render(
 			break
 		}
 	}
-	screen = ansi.ResolveFakeCursors(screen, opts.hardwareCursor)
+	screen = ansi.ResolveSoftCursors(screen, opts.hardwareCursor)
 
 	// 2. Apply fullscreen in-page search highlights and text selection BEFORE overlays
 	// so modal overlays cleanly cover underlying transcript highlights.
 	screen = applySearchHighlights(screen, frame, opts.search, ctx.ThemeOrDefault())
 	if opts.search != nil && opts.search.active {
-		screen = ansi.ResolveFakeCursors(screen, opts.hardwareCursor)
+		screen = ansi.ResolveSoftCursors(screen, opts.hardwareCursor)
 	}
 	screen = applySelection(screen, frame, opts.selection, ctx.ThemeOrDefault())
 

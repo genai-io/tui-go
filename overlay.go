@@ -163,7 +163,7 @@ func resolveOverlayGeometry(entry *overlayEntry, ctx RenderContext, termW, termH
 	w = clampInt(w, 1, availW)
 
 	// Render overlay at resolved width.
-	lines := entry.comp.Render(ctx, w).Items
+	lines := entry.comp.Render(ctx, w).Rows
 
 	// Apply MaxHeight and viewport clamp.
 	maxH := availH

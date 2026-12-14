@@ -117,7 +117,7 @@ func (b *Box) Render(ctx tui.RenderContext, width int) tui.Lines {
 
 	pad := strings.Repeat(" ", b.padX)
 	contentSpan := max(0, width-borderCols)
-	out := make([]string, 0, len(childLines.Items)+2*b.padY+2)
+	out := make([]string, 0, len(childLines.Rows)+2*b.padY+2)
 
 	if hasBorder {
 		if b.title != "" && contentSpan >= 4 {
@@ -143,7 +143,7 @@ func (b *Box) Render(ctx tui.RenderContext, width int) tui.Lines {
 	for i := 0; i < b.padY; i++ {
 		emitBodyRow("")
 	}
-	for _, l := range childLines.Items {
+	for _, l := range childLines.Rows {
 		emitBodyRow(l)
 	}
 	for i := 0; i < b.padY; i++ {
@@ -154,5 +154,5 @@ func (b *Box) Render(ctx tui.RenderContext, width int) tui.Lines {
 		out = append(out, paintBorder(bl+strings.Repeat(hz, contentSpan)+br))
 	}
 
-	return tui.Lines{Items: out, Width: width, Rev: childLines.Rev + th.Rev}
+	return tui.Lines{Rows: out, Width: width, Version: childLines.Version + th.Version}
 }

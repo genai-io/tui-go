@@ -13,13 +13,13 @@ import (
 )
 
 type countingComp struct {
-	tui.RenderCache
+	tui.Cache
 	renders int
 	lines   []string
 }
 
 func (c *countingComp) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return c.Cached(ctx, width, func(_ int) []string {
+	return c.Cache.Render(ctx, width, func(_ int) []string {
 		c.renders++
 		return c.lines
 	})
@@ -33,8 +33,8 @@ func TestContainerSkipsUnchangedSubtrees(t *testing.T) {
 
 	l1 := c.Render(ctx, 40)
 	l2 := c.Render(ctx, 40)
-	if l1.Rev != l2.Rev {
-		t.Fatalf("expected unchanged Container rev, got %d vs %d", l1.Rev, l2.Rev)
+	if l1.Version != l2.Version {
+		t.Fatalf("expected unchanged Container version, got %d vs %d", l1.Version, l2.Version)
 	}
 	if a.renders != 1 || b.renders != 1 {
 		t.Fatalf("expected 1 render each, got a=%d b=%d", a.renders, b.renders)
@@ -43,8 +43,8 @@ func TestContainerSkipsUnchangedSubtrees(t *testing.T) {
 	b.lines = []string{"beta-updated"}
 	b.Invalidate()
 	l3 := c.Render(ctx, 40)
-	if l3.Rev == l2.Rev {
-		t.Fatalf("expected Container rev to bump after child invalidation")
+	if l3.Version == l2.Version {
+		t.Fatalf("expected Container version to bump after child invalidation")
 	}
 	if a.renders != 1 || b.renders != 2 {
 		t.Fatalf("expected only b to re-render, got a=%d b=%d", a.renders, b.renders)

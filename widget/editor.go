@@ -37,7 +37,7 @@ type editorSnapshot struct {
 // word navigation, input history, completion hook, and ansi.CursorMarker IME
 // alignment.
 type Editor struct {
-	tui.RenderCache
+	tui.Cache
 	prompt      string
 	placeholder string
 	onSubmit    func(string)
@@ -541,7 +541,7 @@ func (e *Editor) notifyChanged() {
 }
 
 func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return e.Cached(ctx, width, func(w int) []string {
+	return e.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		promptW := ansi.Width(e.prompt)
 		contentW := max(1, w-promptW)
@@ -558,7 +558,7 @@ func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
 					first = string(runes[0])
 					rest = string(runes[1:])
 				}
-				return []string{styledPrompt + ansi.CursorMarker + ansi.RenderFakeCursor(th.Fg(th.Dim, first)) + th.Fg(th.Dim, rest)}
+				return []string{styledPrompt + ansi.CursorMarker + ansi.SoftCursor(th.Fg(th.Dim, first)) + th.Fg(th.Dim, rest)}
 			}
 			return []string{styledPrompt + th.Fg(th.Dim, ph)}
 		}
@@ -603,7 +603,7 @@ func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
 				}
 				if e.focused {
 					sb.WriteString(ansi.CursorMarker)
-					sb.WriteString(ansi.RenderFakeCursor(th.Fg(th.TextBright, cell)))
+					sb.WriteString(ansi.SoftCursor(th.Fg(th.TextBright, cell)))
 				} else {
 					sb.WriteString(th.Fg(th.Text, cell))
 				}

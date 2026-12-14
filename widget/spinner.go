@@ -9,7 +9,7 @@ var defaultSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 
 // Spinner renders an animated single-line activity indicator.
 type Spinner struct {
-	tui.RenderCache
+	tui.Cache
 	frames []string
 	index  int
 	label  string
@@ -36,7 +36,7 @@ func (s *Spinner) Tick() {
 }
 
 func (s *Spinner) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cached(ctx, width, func(w int) []string {
+	return s.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		glyph := th.Fg(th.Accent, s.frames[s.index])
 		if s.label == "" {

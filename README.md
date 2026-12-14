@@ -5,7 +5,7 @@ A lightweight, line-based differential Terminal User Interface library for Go, i
 - **Two direct dependencies**: `golang.org/x/term` and `github.com/charmbracelet/x/ansi` (zero external test dependencies).
 - **No 2D cell buffer**: Components render read-only `[]string` rows; renderers diff by line and flush inside Synchronized Output (`DEC 2026`) for tear-free updates.
 - **One component tree, two screen modes**: `ModeFullscreen` (`?1049h`, default, with optional `ExitDumpTranscript`) and `ModeInline` (primary screen) share the exact same tree and switch at runtime.
-- **Idiomatic Go**: Small orthogonal interfaces, versioned immutable `Lines{Items, Width, Rev}` skip-copy caching, struct-embedded `RenderCache`, and single-goroutine UI ownership with `Engine.Post(func())`.
+- **Idiomatic Go**: Small orthogonal interfaces, versioned immutable `Lines{Rows, Width, Version}` skip-copy caching, struct-embedded `tui.Cache`, and single-goroutine UI ownership with `Engine.Update(func())`.
 
 ---
 
@@ -16,7 +16,7 @@ Traditional terminal frameworks either model the screen as a 2D cell matrix (re-
 | Dimension | 2D Cell-Buffer Frameworks | `tui-go` (Pi-inspired Line Diff) |
 |---|---|---|
 | Diff unit | Individual terminal cells (`W × H`) | Whole ANSI lines (`H` string comparisons) |
-| Streaming performance | Full `View() string` → ANSI parse → cell diff | `RenderCache` + `Container` O(1) subtree skip → line diff |
+| Streaming performance | Full `View() string` → ANSI parse → cell diff | `tui.Cache` + `Container` O(1) subtree skip → line diff |
 | Scrolling long transcripts | Rebuilds visible viewport string | `FrameCache` reuses child output → **O(viewport)** |
 | Layout | Manual height/newline arithmetic | Declarative Flex (`VStack`, `HStack`, `ScrollView`, `Visible`) |
 | Modals / Pickers | Full-screen switch or docked hacks | ANSI-aware column-spliced `Overlay` stack (CJK-safe) |
@@ -30,7 +30,7 @@ Traditional terminal frameworks either model the screen as a 2D cell matrix (re-
 ```text
   Background goroutines (LLM stream, tools, timers, SIGWINCH, stdin)
                                 │
-                                │  engine.Post(func() { ... })
+                                │  engine.Update(func() { ... })
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
   │               Engine (single-owner UI goroutine)             │
@@ -40,15 +40,15 @@ Traditional terminal frameworks either model the screen as a 2D cell matrix (re-
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
   │            Flex Layout Tree  (VStack / HStack / ScrollView)  │
-  │  · Top-down width on every Render(ctx, width) -> Lines{Rev}  │
-  │  · Container skips unchanged subtrees in O(1)                │
+  │  · Top-down width on every Render(ctx, width) -> Lines       │
+  │  · Container skips unchanged subtrees in O(1) via Version    │
   │  · Scroll-only frames reuse FrameCache in O(viewport)        │
   └─────────────────────────────┬────────────────────────────────┘
                                 │
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
   │                 Viewport Post-Processing Pipeline            │
-  │  1. Strip OSC 133 markers & resolve fake cursors             │
+  │  1. Strip OSC 133 markers & resolve software cursors         │
   │  2. Apply in-page search highlights & text selection         │
   │  3. Composite Z-ordered Overlays (CJK-safe column splice)    │
   │  4. Extract & strip ansi.CursorMarker -> hardware IME cursor │
@@ -174,16 +174,16 @@ Implement only the capabilities your component needs:
 - `Focusable` — `SetFocused(bool)` / `Focused() bool` (emits `ansi.CursorMarker` for IME)
 - `LayoutProvider` — implemented by `VStack`, `HStack`, and `ScrollView`
 
-Embed `tui.RenderCache` in any component to cache output by `(width, theme.Rev)` with zero boilerplate:
+Embed `tui.Cache` in any component to cache output by `(width, theme.Version)` with zero boilerplate:
 
 ```go
 type Greeting struct {
-	tui.RenderCache
+	tui.Cache
 	name string
 }
 
 func (g *Greeting) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return g.Cached(ctx, width, func(w int) []string {
+	return g.Cache.Render(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		return []string{th.Fg(th.Accent, "Hello, "+g.name)}
 	})
@@ -209,7 +209,7 @@ When running in `ModeFullscreen`, `Engine` provides native-grade terminal ergono
 
 | Package | Responsibility |
 |---|---|
-| `github.com/genai-io/tui-go` | `Engine`, `Component`, `RenderCache`, `Container`, Flex `VStack`/`HStack`/`ScrollView`, `Overlay`, `Selection`, `Search`, Fullscreen & Inline renderers |
+| `github.com/genai-io/tui-go` | `Engine`, `Component`, `Cache`, `Container`, Flex `VStack`/`HStack`/`ScrollView`, `Overlay`, `Selection`, `Search`, Fullscreen & Inline renderers |
 | `github.com/genai-io/tui-go/ansi` | Grapheme-safe `Width`, `Strip`, `Truncate`, `Slice` (pure-ASCII zero-alloc fast path), `Wrap`, `Composite`, `Highlight`, `OSC52`, `Hyperlink`/`LinkAt`, `PromptStartMarker`, `CursorMarker` |
 | `github.com/genai-io/tui-go/term` | `Terminal` interface, Unix/fallback `TTY`, `InputDecoder` (Kitty/xterm keys, SGR mouse, paste, focus, OSC 11, Mode 2031), signal/suspend helpers, zero-dep `Headless` test terminal |
 | `github.com/genai-io/tui-go/theme` | Immutable `Theme` snapshots, `Style` builder, `DetectProfile`, `ContrastRatio`, OKLab ANSI-256 grayscale mapping |
