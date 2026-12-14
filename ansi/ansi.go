@@ -142,13 +142,10 @@ func Slice(s string, startCol, endCol int) string {
 		if w == 0 {
 			// Preserve CursorMarker within [startCol, endCol] so overlays and
 			// boxes keep IME cursor positions intact until ExtractCursor runs.
-			if seq == CursorMarker {
+			if seq == CursorMarker || seq == SoftCursorStart || seq == SoftCursorEnd {
 				if col >= startCol && col <= endCol {
 					b.WriteString(seq)
 				}
-				continue
-			}
-			if seq == SoftCursorStart || seq == SoftCursorEnd {
 				continue
 			}
 			// Track active SGR/OSC sequences before startCol so styles carry in.

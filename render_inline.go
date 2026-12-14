@@ -100,6 +100,7 @@ func (r *inlineRenderer) render(
 	var overlayLayouts []overlayLayout
 	if len(overlays) > 0 {
 		lines, overlayLayouts = compositeOverlays(lines, overlays, ctx, w, h)
+		lines = ansi.ResolveSoftCursors(lines, opts.hardwareCursor)
 	}
 
 	lines, cursorPos := ansi.ExtractCursor(lines, h)

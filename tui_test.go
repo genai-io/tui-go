@@ -190,6 +190,9 @@ func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 	}
 
 	screen := strings.Join(ht.ScreenLines(), "\n")
+	if strings.Contains(screen, "tui:sc") || strings.Contains(screen, "tui:c") {
+		t.Fatalf("internal cursor marker leaked onto screen:\n%s", screen)
+	}
 	if !strings.Contains(screen, "Commands") || !strings.Contains(screen, "Switch Theme") {
 		t.Fatalf("overlay missing from screen:\n%s", screen)
 	}
