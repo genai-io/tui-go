@@ -706,18 +706,24 @@ func (e *Engine) dispatchMouse(ev term.MouseEvent) {
 
 	// Active fullscreen text selection drag (with automatic edge-scroll).
 	if e.selection.dragging {
+		scrolled := false
 		if e.lastFrame != nil && e.lastFrame.PrimaryScrollView != nil {
 			sv := e.lastFrame.PrimaryScrollView
 			if box := findScrollViewBox(e.lastFrame.Root, sv); box != nil {
 				if ev.ScreenY < box.Clip.Y {
-					sv.ScrollBy(ev.ScreenY - box.Clip.Y)
+					scrolled = sv.ScrollBy(ev.ScreenY-box.Clip.Y) != 0
 				} else if ev.ScreenY >= box.Clip.Y+box.Clip.Height {
-					sv.ScrollBy(ev.ScreenY - (box.Clip.Y + box.Clip.Height - 1))
+					scrolled = sv.ScrollBy(ev.ScreenY-(box.Clip.Y+box.Clip.Height-1)) != 0
 				}
 			}
 		}
 		if pt, ok := e.screenToDocPointClamped(ev.ScreenX, ev.ScreenY); ok {
+			prevAnchor, prevFocus, prevActive := e.selection.anchor, e.selection.focus, e.selection.active
 			e.selection.dragTo(pt, e.primaryDocLines())
+			if scrolled || e.selection.anchor != prevAnchor || e.selection.focus != prevFocus || e.selection.active != prevActive {
+				e.RequestRepaint()
+			}
+		} else if scrolled {
 			e.RequestRepaint()
 		}
 		if ev.Type == term.MouseRelease {

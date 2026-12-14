@@ -333,34 +333,124 @@ func Composite(baseLine, overlayLine string, startCol, overlayWidth, totalWidth 
 }
 
 // Highlight applies an SGR prefix (such as reverse video or a selection
-// background) to visible columns [startCol, endCol) of line while preserving
-// styles outside the highlighted range.
+// background) to visible columns [startCol, endCol) of line in a single
+// grapheme-atomic pass. Wide CJK/emoji graphemes overlapping the range are
+// highlighted whole rather than split, so dragging a selection never drops or
+// shifts characters horizontally.
 func Highlight(line string, startCol, endCol int, stylePrefix string) string {
-	totalW := Width(line)
-	if totalW == 0 || endCol <= startCol || startCol >= totalW || stylePrefix == "" {
+	if line == "" || endCol <= startCol || stylePrefix == "" {
 		return line
 	}
 	if startCol < 0 {
 		startCol = 0
 	}
-	if endCol > totalW {
-		endCol = totalW
+	if isPlainASCII(line) {
+		if startCol >= len(line) {
+			return line
+		}
+		if endCol > len(line) {
+			endCol = len(line)
+		}
+		if endCol <= startCol {
+			return line
+		}
+		var b strings.Builder
+		b.Grow(len(line) + len(stylePrefix) + 2*len(SegmentReset))
+		b.WriteString(line[:startCol])
+		b.WriteString(stylePrefix)
+		b.WriteString(line[startCol:endCol])
+		b.WriteString(SegmentReset)
+		b.WriteString(line[endCol:])
+		return b.String()
 	}
-	if endCol <= startCol {
-		return line
-	}
-	before := Slice(line, 0, startCol)
-	middle := Strip(Slice(line, startCol, endCol))
-	after := Slice(line, endCol, totalW)
 
 	var b strings.Builder
 	b.Grow(len(line) + len(stylePrefix) + 2*len(SegmentReset))
-	b.WriteString(before)
-	b.WriteString(SegmentReset)
-	b.WriteString(stylePrefix)
-	b.WriteString(middle)
-	b.WriteString(SegmentReset)
-	b.WriteString(after)
+	var activeStyles []string
+	var state byte
+	col := 0
+	inHighlight := false
+	rest := line
+
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+
+		if w == 0 {
+			if isSGRReset(seq) {
+				activeStyles = activeStyles[:0]
+			} else if isStyleSeq(seq) {
+				activeStyles = append(activeStyles, seq)
+			}
+			if !inHighlight {
+				b.WriteString(seq)
+			}
+			continue
+		}
+
+		overlaps := col+w > startCol && col < endCol
+		if overlaps && !inHighlight {
+			b.WriteString(SegmentReset)
+			b.WriteString(stylePrefix)
+			inHighlight = true
+		} else if !overlaps && inHighlight {
+			b.WriteString(SegmentReset)
+			for _, st := range activeStyles {
+				b.WriteString(st)
+			}
+			inHighlight = false
+		}
+		b.WriteString(seq)
+		col += w
+	}
+
+	if inHighlight {
+		b.WriteString(SegmentReset)
+		for _, st := range activeStyles {
+			b.WriteString(st)
+		}
+	}
+	return b.String()
+}
+
+// ExtractRange returns the plain text of graphemes overlapping visible columns
+// [startCol, endCol) without splitting wide characters or inserting pad spaces.
+func ExtractRange(line string, startCol, endCol int) string {
+	if line == "" || endCol <= startCol {
+		return ""
+	}
+	if startCol < 0 {
+		startCol = 0
+	}
+	if isPlainASCII(line) {
+		if startCol >= len(line) {
+			return ""
+		}
+		if endCol > len(line) {
+			endCol = len(line)
+		}
+		return line[startCol:endCol]
+	}
+	var b strings.Builder
+	var state byte
+	col := 0
+	rest := line
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+		if w == 0 {
+			continue
+		}
+		if col+w > startCol && col < endCol {
+			b.WriteString(seq)
+		}
+		col += w
+		if col >= endCol {
+			break
+		}
+	}
 	return b.String()
 }
 

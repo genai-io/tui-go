@@ -86,3 +86,23 @@ func TestHighlightAndOSC52(t *testing.T) {
 		t.Fatalf("OSC52 = %q", seq)
 	}
 }
+
+func TestHighlightWideCharNeverShiftsOrDrops(t *testing.T) {
+	line := "\x1b[36m你好世界ab\x1b[0m"
+	// Sweep every possible drag range [lo, hi) including odd columns mid-CJK-char.
+	for lo := 0; lo <= 10; lo++ {
+		for hi := lo + 1; hi <= 10; hi++ {
+			hl := Highlight(line, lo, hi, "\x1b[7m")
+			if gotW := Width(hl); gotW != 10 {
+				t.Fatalf("Highlight(%d,%d) width = %d, want 10 (stripped=%q)", lo, hi, gotW, Strip(hl))
+			}
+			if gotText := Strip(hl); gotText != "你好世界ab" {
+				t.Fatalf("Highlight(%d,%d) text = %q, want %q", lo, hi, gotText, "你好世界ab")
+			}
+		}
+	}
+	// Odd boundary col 3 inside "好" extracts whole "你好" cleanly.
+	if got := ExtractRange(line, 0, 3); got != "你好" {
+		t.Fatalf("ExtractRange(0,3) = %q, want %q", got, "你好")
+	}
+}

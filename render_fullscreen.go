@@ -152,6 +152,7 @@ func (r *fullscreenRenderer) render(
 
 	r.frameBuf.Reset()
 	r.frameBuf.WriteString(seqBeginSyncOutput)
+	r.frameBuf.WriteString(seqHideCursor)
 	if fullRedraw {
 		r.fullRedraws++
 		r.frameBuf.WriteString("\x1b[2J")

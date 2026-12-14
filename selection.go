@@ -162,7 +162,7 @@ func (s *selectionState) extractText(docLines []string) string {
 		if hi < lo {
 			lo, hi = hi, lo
 		}
-		part := ansi.Strip(ansi.Slice(line, lo, hi))
+		part := ansi.ExtractRange(line, lo, hi)
 		out = append(out, strings.TrimRight(part, " "))
 	}
 	return strings.Join(out, "\n")
