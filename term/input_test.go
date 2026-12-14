@@ -44,4 +44,13 @@ func TestInputDecoderKeysMousePasteScheme(t *testing.T) {
 	if cs, ok := osc[1].(ColorSchemeEvent); !ok || cs.Dark {
 		t.Fatalf("osc[1] = %#v, want light", osc[1])
 	}
+
+	// Bracketed paste carrying macOS/TTY standalone CR and CRLF normalizes to LF.
+	pasted := dec.Feed([]byte("\x1b[200~line1\rline2\r\nline3\x1b[201~"))
+	if len(pasted) != 1 {
+		t.Fatalf("expected 1 paste event, got %d: %#v", len(pasted), pasted)
+	}
+	if p, ok := pasted[0].(PasteEvent); !ok || p.Text != "line1\nline2\nline3" {
+		t.Fatalf("paste = %#v, want normalized LF", pasted[0])
+	}
 }

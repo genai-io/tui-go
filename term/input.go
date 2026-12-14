@@ -42,7 +42,7 @@ func (d *InputDecoder) Feed(data []byte) []Event {
 			d.pasteBuf.Write(d.buf[:idx])
 			d.buf = append(d.buf[:0], d.buf[idx+len(pasteEndSeq):]...)
 			d.inPaste = false
-			events = append(events, PasteEvent{Text: d.pasteBuf.String()})
+			events = append(events, PasteEvent{Text: normalizePasteNewlines(d.pasteBuf.String())})
 			d.pasteBuf.Reset()
 			continue
 		}
@@ -67,6 +67,16 @@ func (d *InputDecoder) Feed(data []byte) []Event {
 		}
 	}
 	return events
+}
+
+// normalizePasteNewlines converts CRLF and standalone CR (commonly emitted by
+// macOS terminals such as iTerm2, Ghostty, and Orca during bracketed paste)
+// into LF so downstream editors never ingest literal carriage returns.
+func normalizePasteNewlines(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
 }
 
 // Flush emits a pending lone ESC byte when no follow-up bytes arrive.

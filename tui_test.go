@@ -440,3 +440,53 @@ func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
 		t.Fatalf("expected OnBackdropClick on left click outside overlay")
 	}
 }
+
+func TestEditorNormalizesStandaloneCRPasteAndWindowsVisibleLines(t *testing.T) {
+	ht := term.NewHeadless(140, 12)
+	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
+	ed := widget.NewEditor(widget.EditorOptions{
+		Prompt:          "❭ ",
+		MaxVisibleLines: 3,
+	})
+	eng.SetRoot(ed)
+	eng.SetFocus(ed)
+
+	// Simulate a macOS terminal bracketed paste containing standalone CR (\r) + CJK.
+	eng.DispatchEvent(term.PasteEvent{Text: "请调用 AskUserQuestion 工具向我提 2 个问题\r  题为多选（multiSelect: true）"})
+	eng.RenderNow()
+
+	if got := ed.Text(); strings.ContainsRune(got, '\r') {
+		t.Fatalf("editor retained literal CR in text: %q", got)
+	}
+	screen := strings.Join(ht.ScreenLines(), "\n")
+	if !strings.Contains(screen, "请调用 AskUserQuestion") || !strings.Contains(screen, "题为多选（multiSelect: true）") {
+		t.Fatalf("CR paste overwrote line start on screen:\n%s", screen)
+	}
+
+	// Pasting more lines than MaxVisibleLines must window around the cursor line.
+	ed.SetText("line-1\rline-2\rline-3\rline-4\rline-5")
+	eng.RequestRender()
+	eng.RenderNow()
+	windowed := strings.Join(ht.ScreenLines(), "\n")
+	if !strings.Contains(windowed, "line-5") || strings.Contains(windowed, "line-1") {
+		t.Fatalf("expected MaxVisibleLines=3 to window onto active tail line-5:\n%s", windowed)
+	}
+}
+
+type crLeakComponent struct{}
+
+func (crLeakComponent) Render(_ tui.RenderContext, width int) tui.Lines {
+	return tui.Lines{Rows: []string{"prefix-kept\rOVERWRITE"}, Width: width}
+}
+
+func TestRenderersStripStrayCarriageReturnFromLines(t *testing.T) {
+	for _, mode := range []tui.Mode{tui.ModeFullscreen, tui.ModeInline} {
+		ht := term.NewHeadless(60, 6)
+		eng := tui.New(tui.Options{Terminal: ht, Mode: mode})
+		eng.SetRoot(crLeakComponent{})
+		eng.RenderNow()
+		if !strings.Contains(ht.ScreenLines()[0], "prefix-keptOVERWRITE") {
+			t.Fatalf("mode %v failed to strip stray CR from rendered line: %q", mode, ht.ScreenLines()[0])
+		}
+	}
+}

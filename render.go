@@ -73,3 +73,13 @@ type renderResult struct {
 	frame    *LayoutFrame
 	overlays []overlayLayout
 }
+
+// sanitizeRenderedLine strips stray CR/LF control bytes from a single rendered
+// row so no component can jump the terminal cursor back to column 0 mid-line
+// or break inline relative row math.
+func sanitizeRenderedLine(line string) string {
+	if !strings.ContainsAny(line, "\r\n") {
+		return line
+	}
+	return strings.NewReplacer("\r", "", "\n", "").Replace(line)
+}

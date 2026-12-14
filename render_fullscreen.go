@@ -143,8 +143,11 @@ func (r *fullscreenRenderer) render(
 		line := screen[i]
 		if ansi.IsImageLine(line) {
 			line = clampITerm2Line(line, i)
-		} else if ansi.Width(line) > w {
-			line = ansi.Slice(line, 0, w)
+		} else {
+			line = sanitizeRenderedLine(line)
+			if ansi.Width(line) > w {
+				line = ansi.Slice(line, 0, w)
+			}
 		}
 		r.nextScreen[i] = line + ansi.SegmentReset
 	}

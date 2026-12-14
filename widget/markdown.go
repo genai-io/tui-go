@@ -125,7 +125,9 @@ type mdBlock struct {
 }
 
 func splitMarkdownBlocks(src string) []mdBlock {
-	src = strings.ReplaceAll(src, "\r\n", "\n")
+	if strings.ContainsRune(src, '\r') {
+		src = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(src)
+	}
 	rawLines := strings.Split(src, "\n")
 	var blocks []mdBlock
 

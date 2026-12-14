@@ -20,11 +20,12 @@ type Completer func(text string, row, col int) (Completion, bool)
 
 // EditorOptions configures a multi-line Editor.
 type EditorOptions struct {
-	Prompt      string
-	Placeholder string
-	OnSubmit    func(text string)
-	OnChange    func(text string)
-	Completer   Completer
+	Prompt          string
+	Placeholder     string
+	MaxVisibleLines int // 0 means unbounded; positive values window around the cursor line
+	OnSubmit        func(text string)
+	OnChange        func(text string)
+	Completer       Completer
 }
 
 type editorSnapshot struct {
@@ -38,16 +39,18 @@ type editorSnapshot struct {
 // alignment.
 type Editor struct {
 	tui.Cache
-	prompt      string
-	placeholder string
-	onSubmit    func(string)
-	onChange    func(string)
-	completer   Completer
+	prompt          string
+	placeholder     string
+	maxVisibleLines int
+	onSubmit        func(string)
+	onChange        func(string)
+	completer       Completer
 
-	lines   [][]rune
-	row     int
-	col     int
-	focused bool
+	lines     [][]rune
+	row       int
+	col       int
+	scrollTop int
+	focused   bool
 
 	history  []string
 	histIdx  int
@@ -64,13 +67,14 @@ func NewEditor(opts EditorOptions) *Editor {
 		prompt = "❯ "
 	}
 	return &Editor{
-		prompt:      prompt,
-		placeholder: opts.Placeholder,
-		onSubmit:    opts.OnSubmit,
-		onChange:    opts.OnChange,
-		completer:   opts.Completer,
-		lines:       [][]rune{{}},
-		histIdx:     -1,
+		prompt:          prompt,
+		placeholder:     opts.Placeholder,
+		maxVisibleLines: opts.MaxVisibleLines,
+		onSubmit:        opts.OnSubmit,
+		onChange:        opts.OnChange,
+		completer:       opts.Completer,
+		lines:           [][]rune{{}},
+		histIdx:         -1,
 	}
 }
 
@@ -150,9 +154,16 @@ func (e *Editor) Text() string {
 	return strings.Join(parts, "\n")
 }
 
+func normalizeEditorNewlines(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
+}
+
 // SetText replaces the editor content and places the cursor at the end.
 func (e *Editor) SetText(text string) {
-	raw := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	raw := strings.Split(normalizeEditorNewlines(text), "\n")
 	e.lines = make([][]rune, len(raw))
 	for i, l := range raw {
 		e.lines[i] = []rune(l)
@@ -181,7 +192,7 @@ func (e *Editor) HandlePaste(p term.PasteEvent) tui.KeyResult {
 		return tui.KeyResult{}
 	}
 	e.pushUndo()
-	e.insertString(strings.ReplaceAll(p.Text, "\r\n", "\n"))
+	e.insertString(normalizeEditorNewlines(p.Text))
 	return tui.KeyResult{Handled: true, Render: true}
 }
 
@@ -453,6 +464,7 @@ func (e *Editor) insertNewline() {
 }
 
 func (e *Editor) insertString(s string) {
+	s = normalizeEditorNewlines(s)
 	for _, r := range s {
 		if r == '\n' {
 			e.insertNewline()
@@ -523,7 +535,7 @@ func (e *Editor) historyDown() bool {
 }
 
 func (e *Editor) applyHistoryText(text string) {
-	raw := strings.Split(text, "\n")
+	raw := strings.Split(normalizeEditorNewlines(text), "\n")
 	e.lines = make([][]rune, len(raw))
 	for i, l := range raw {
 		e.lines[i] = []rune(l)
@@ -564,6 +576,7 @@ func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
 		}
 
 		var out []string
+		cursorLine := -1
 		for r, runes := range e.lines {
 			prefix := gutter
 			if r == 0 {
@@ -592,6 +605,7 @@ func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
 					out = append(out, p+th.Fg(th.Text, seg.before))
 					continue
 				}
+				cursorLine = len(out)
 				cell := seg.cursorCell
 				if cell == "" {
 					cell = " "
@@ -613,8 +627,39 @@ func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
 				out = append(out, sb.String())
 			}
 		}
+		if e.maxVisibleLines > 0 && len(out) > e.maxVisibleLines {
+			if cursorLine >= 0 {
+				if cursorLine < e.scrollTop {
+					e.scrollTop = cursorLine
+				}
+				if cursorLine >= e.scrollTop+e.maxVisibleLines {
+					e.scrollTop = cursorLine - e.maxVisibleLines + 1
+				}
+			}
+			maxTop := len(out) - e.maxVisibleLines
+			if e.scrollTop > maxTop {
+				e.scrollTop = maxTop
+			}
+			if e.scrollTop < 0 {
+				e.scrollTop = 0
+			}
+			out = out[e.scrollTop : e.scrollTop+e.maxVisibleLines]
+		} else {
+			e.scrollTop = 0
+		}
 		return out
 	})
+}
+
+func displayEditorRune(r rune) (string, int) {
+	if r == '\t' {
+		return "    ", 4
+	}
+	if r < 0x20 || r == 0x7f {
+		return "", 0
+	}
+	s := string(r)
+	return s, ansi.Width(s)
 }
 
 func wrapRunes(runes []rune, width int) []string {
@@ -625,13 +670,16 @@ func wrapRunes(runes []rune, width int) []string {
 	var cur strings.Builder
 	col := 0
 	for _, r := range runes {
-		rw := ansi.Width(string(r))
+		disp, rw := displayEditorRune(r)
+		if disp == "" {
+			continue
+		}
 		if col > 0 && col+rw > width {
 			lines = append(lines, cur.String())
 			cur.Reset()
 			col = 0
 		}
-		cur.WriteRune(r)
+		cur.WriteString(disp)
 		col += rw
 	}
 	lines = append(lines, cur.String())
@@ -655,7 +703,7 @@ func wrapRunesWithCursor(runes []rune, cursorIdx, width int) []cursorSegment {
 	start := 0
 	col := 0
 	for i, r := range runes {
-		rw := ansi.Width(string(r))
+		_, rw := displayEditorRune(r)
 		if col > 0 && col+rw > width {
 			vlines = append(vlines, visualLine{start: start, runes: cur})
 			cur = nil
@@ -667,6 +715,16 @@ func wrapRunesWithCursor(runes []rune, cursorIdx, width int) []cursorSegment {
 	}
 	vlines = append(vlines, visualLine{start: start, runes: cur})
 
+	formatRunes := func(rs []rune) string {
+		var sb strings.Builder
+		for _, r := range rs {
+			if disp, _ := displayEditorRune(r); disp != "" {
+				sb.WriteString(disp)
+			}
+		}
+		return sb.String()
+	}
+
 	segs := make([]cursorSegment, len(vlines))
 	placed := false
 	for i, vl := range vlines {
@@ -674,15 +732,15 @@ func wrapRunesWithCursor(runes []rune, cursorIdx, width int) []cursorSegment {
 		if !placed && (cursorIdx < end || (i == len(vlines)-1 && cursorIdx == end)) {
 			local := cursorIdx - vl.start
 			seg := cursorSegment{hasCursor: true}
-			seg.before = string(vl.runes[:local])
+			seg.before = formatRunes(vl.runes[:local])
 			if local < len(vl.runes) {
-				seg.cursorCell = string(vl.runes[local])
-				seg.after = string(vl.runes[local+1:])
+				seg.cursorCell, _ = displayEditorRune(vl.runes[local])
+				seg.after = formatRunes(vl.runes[local+1:])
 			}
 			segs[i] = seg
 			placed = true
 		} else {
-			segs[i] = cursorSegment{before: string(vl.runes)}
+			segs[i] = cursorSegment{before: formatRunes(vl.runes)}
 		}
 	}
 	return segs

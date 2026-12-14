@@ -108,16 +108,22 @@ func (r *inlineRenderer) render(
 	// Clamp every line strictly within terminal width so auto-wrap cannot break
 	// relative row math in inline mode. Raw image lines are preserved intact.
 	for i := pureRows; i < len(lines); i++ {
-		if !ansi.IsImageLine(lines[i]) && ansi.Width(lines[i]) > w {
-			lines[i] = ansi.Slice(lines[i], 0, w)
+		if !ansi.IsImageLine(lines[i]) {
+			lines[i] = sanitizeRenderedLine(lines[i])
+			if ansi.Width(lines[i]) > w {
+				lines[i] = ansi.Slice(lines[i], 0, w)
+			}
 		}
 	}
 	for i := 0; i < pureRows; i++ {
 		if i < reuseEnd && i < len(r.prevRawLines) && rawLines[i] == r.prevRawLines[i] {
 			continue
 		}
-		if !ansi.IsImageLine(lines[i]) && ansi.Width(lines[i]) > w {
-			lines[i] = ansi.Slice(lines[i], 0, w)
+		if !ansi.IsImageLine(lines[i]) {
+			lines[i] = sanitizeRenderedLine(lines[i])
+			if ansi.Width(lines[i]) > w {
+				lines[i] = ansi.Slice(lines[i], 0, w)
+			}
 		}
 	}
 
