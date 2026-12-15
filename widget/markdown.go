@@ -291,7 +291,7 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 		default:
 			st = st.Fg(th.TextBright)
 		}
-		return ansi.Wrap(st.Render(ansi.Strip(text)), width)
+		return ansi.Wrap(styleLines(ansi.Strip(text), st.Render), width)
 
 	case mdRule:
 		return []string{th.Fg(th.Border, strings.Repeat("─", max(1, width)))}
@@ -300,7 +300,8 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 		prefix := th.Fg(th.Border, "│ ")
 		innerW := max(1, width-2)
 		joined := renderInline(strings.Join(blk.lines, " "), th)
-		wrapped := ansi.Wrap(th.Fg(th.Muted, ansi.Strip(joined)), innerW)
+		muted := func(line string) string { return th.Fg(th.Muted, line) }
+		wrapped := ansi.Wrap(styleLines(ansi.Strip(joined), muted), innerW)
 		out := make([]string, len(wrapped))
 		for i, l := range wrapped {
 			out[i] = prefix + l
@@ -366,8 +367,76 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 	}
 }
 
-// renderInline parses **bold**, *italic*, `code`, ~~strike~~, and [label](url).
+// renderInline parses **bold**, *italic*, `code`, ~~strike~~, [label](url),
+// and <br> hard breaks, which it returns as "\n". Styles never span a break,
+// so every returned line carries its own.
 func renderInline(s string, th *theme.Theme) string {
+	lines := splitLineBreaks(s)
+	for i, line := range lines {
+		lines[i] = renderInlineLine(line, th)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// splitLineBreaks splits s at each <br>, <br/> or <br /> tag (any case) outside
+// code spans. Table cells and list items have no Markdown syntax for a hard
+// break, so models write the HTML tag instead.
+func splitLineBreaks(s string) []string {
+	var lines []string
+	start := 0
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '`':
+			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
+				i += end + 2
+				continue
+			}
+		case '<':
+			if n := lineBreakTagLen(s[i:]); n > 0 {
+				lines = append(lines, strings.TrimRight(s[start:i], " "))
+				i += n
+				for i < len(s) && s[i] == ' ' {
+					i++
+				}
+				start = i
+				continue
+			}
+		}
+		i++
+	}
+	return append(lines, s[start:])
+}
+
+// lineBreakTagLen returns the length of the <br> tag starting s, or 0.
+func lineBreakTagLen(s string) int {
+	if len(s) < 4 || !strings.EqualFold(s[:3], "<br") {
+		return 0
+	}
+	i := 3
+	for i < len(s) && s[i] == ' ' {
+		i++
+	}
+	if i < len(s) && s[i] == '/' {
+		i++
+	}
+	if i < len(s) && s[i] == '>' {
+		return i + 1
+	}
+	return 0
+}
+
+// styleLines applies style to each line of s on its own, so a style survives
+// wrapping and row-by-row rendering.
+func styleLines(s string, style func(string) string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = style(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderInlineLine renders the inline styles of one line of text.
+func renderInlineLine(s string, th *theme.Theme) string {
 	var b strings.Builder
 	i := 0
 	for i < len(s) {
@@ -447,11 +516,11 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 	// Measure natural column widths.
 	colW := make([]int, cols)
 	for c, h := range header {
-		colW[c] = max(1, ansi.Width(renderInline(h, th)))
+		colW[c] = max(1, linesWidth(renderInline(h, th)))
 	}
 	for _, row := range body {
 		for c, cell := range row {
-			colW[c] = max(colW[c], ansi.Width(renderInline(cell, th)))
+			colW[c] = max(colW[c], linesWidth(renderInline(cell, th)))
 		}
 	}
 
@@ -491,7 +560,7 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 		for c, cell := range cells {
 			rendered := renderInline(cell, th)
 			if isHeader {
-				rendered = th.Style().Fg(th.TextBright).Bold().Render(ansi.Strip(rendered))
+				rendered = styleLines(ansi.Strip(rendered), th.Style().Fg(th.TextBright).Bold().Render)
 			}
 			wl := ansi.Wrap(rendered, colW[c])
 			wrappedCells[c] = wl
@@ -526,6 +595,15 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 	}
 	out = append(out, ruleRow("└", "┴", "┘"))
 	return out
+}
+
+// linesWidth is the visible width of the widest line of s.
+func linesWidth(s string) int {
+	w := 0
+	for line := range strings.SplitSeq(s, "\n") {
+		w = max(w, ansi.Width(line))
+	}
+	return w
 }
 
 func parseFenceStart(trimmed string) (fence, lang string, ok bool) {
