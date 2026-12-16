@@ -56,8 +56,8 @@ func (l *List) Append(items ...Component) {
 		}
 		idx := len(l.children)
 		l.children = append(l.children, comp)
-		if na, ok := comp.(nodeAccess); ok {
-			na.attachList(l, idx)
+		if lc, ok := comp.(listChild); ok {
+			lc.setParent(l, idx)
 		} else {
 			l.untracked = append(l.untracked, idx)
 		}
@@ -78,11 +78,11 @@ func (l *List) Append(items ...Component) {
 func (l *List) Remove(comp Component) {
 	for i, ch := range l.children {
 		if ch == comp {
-			if na, ok := ch.(nodeAccess); ok {
-				na.detachList(l)
+			if lc, ok := ch.(listChild); ok {
+				lc.clearParent(l)
 			}
 			l.children = append(l.children[:i], l.children[i+1:]...)
-			l.reindexHooks()
+			l.reindexParents()
 			l.allDirty = true
 			return
 		}
@@ -92,8 +92,8 @@ func (l *List) Remove(comp Component) {
 // Clear removes all children from the List.
 func (l *List) Clear() {
 	for _, ch := range l.children {
-		if na, ok := ch.(nodeAccess); ok {
-			na.detachList(l)
+		if lc, ok := ch.(listChild); ok {
+			lc.clearParent(l)
 		}
 	}
 	l.children = l.children[:0]
@@ -113,18 +113,18 @@ func (l *List) Invalidate() {
 	}
 }
 
-func (l *List) reindexHooks() {
+func (l *List) reindexParents() {
 	l.untracked = l.untracked[:0]
 	for i, ch := range l.children {
-		if na, ok := ch.(nodeAccess); ok {
-			na.attachList(l, i)
+		if lc, ok := ch.(listChild); ok {
+			lc.setParent(l, i)
 		} else {
 			l.untracked = append(l.untracked, i)
 		}
 	}
 }
 
-func (l *List) markChildDirty(idx int) {
+func (l *List) markDirty(idx int) {
 	if l.allDirty || idx < 0 || idx >= len(l.dirtyFlags) {
 		return
 	}

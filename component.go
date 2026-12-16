@@ -102,39 +102,32 @@ func InvalidateTree(c Component) {
 	}
 }
 
-type listHook struct {
-	list *List
-	idx  int
-}
-
-type nodeAccess interface {
-	attachList(list *List, idx int)
-	detachList(list *List)
-	nodeVersion() uint64
+type listChild interface {
+	setParent(list *List, index int)
+	clearParent(list *List)
 }
 
 // Node is a zero-value embeddable base for stateful or cached components.
 //
 // Embed tui.Node in a component struct, call Changed() whenever state mutates,
 // and wrap Render with Cache(ctx, width, build) to automatically memoize rows
-// by (width, theme.Version) and notify parent List containers in O(1).
+// by (width, theme.Version) and notify any enclosing List in O(1).
 type Node struct {
 	rows         []string
 	width        int
 	themeVersion uint64
-	version      uint64
 	dirty        bool
 	hasCache     bool
-	hook         listHook
+	parent       *List
+	parentIndex  int
 }
 
 // Changed marks the node's state modified so its cache rebuilds on the next
-// render and any enclosing List updates only this slot in O(1).
+// render and any enclosing List updates only this item in O(1).
 func (n *Node) Changed() {
 	n.dirty = true
-	n.version++
-	if n.hook.list != nil {
-		n.hook.list.markChildDirty(n.hook.idx)
+	if n.parent != nil {
+		n.parent.markDirty(n.parentIndex)
 	}
 }
 
@@ -160,22 +153,17 @@ func (n *Node) Cache(ctx RenderContext, width int, build func(width int) []strin
 	n.themeVersion = tVer
 	n.dirty = false
 	n.hasCache = true
-	if n.version == 0 {
-		n.version = 1
-	}
 	return n.rows
 }
 
-func (n *Node) attachList(list *List, idx int) {
-	n.hook = listHook{list: list, idx: idx}
+func (n *Node) setParent(list *List, index int) {
+	n.parent = list
+	n.parentIndex = index
 }
 
-func (n *Node) detachList(list *List) {
-	if n.hook.list == list {
-		n.hook = listHook{}
+func (n *Node) clearParent(list *List) {
+	if n.parent == list {
+		n.parent = nil
+		n.parentIndex = 0
 	}
-}
-
-func (n *Node) nodeVersion() uint64 {
-	return n.version
 }
