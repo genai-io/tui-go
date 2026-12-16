@@ -1,4 +1,4 @@
-// Command minimal demonstrates tui-go's first-principles API in ~40 lines:
+// Command minimal demonstrates tui-go's core API in ~40 lines:
 // two imports (tui + widget), zero boilerplate, streaming Markdown, and
 // native fullscreen ergonomics (scroll, copy, Ctrl+F search, ExitDumpTranscript).
 package main
