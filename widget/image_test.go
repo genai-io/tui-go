@@ -42,16 +42,16 @@ func TestImageFallbackAndHyperlink(t *testing.T) {
 		Filename: "/tmp/diagram.png",
 		Indent:   "  ",
 	})
-	lines := im.Render(tui.RenderContext{ImageProtocol: ansi.ImageProtocolNone}, 80)
-	if len(lines.Rows) != 1 {
-		t.Fatalf("fallback rows = %d, want 1", len(lines.Rows))
+	rows := im.Render(tui.RenderContext{ImageProtocol: ansi.ImageProtocolNone}, 80)
+	if len(rows) != 1 {
+		t.Fatalf("fallback rows = %d, want 1", len(rows))
 	}
-	plain := ansi.Strip(lines.Rows[0])
+	plain := ansi.Strip(rows[0])
 	if !strings.Contains(plain, "[image: diagram.png 400×200]") {
 		t.Fatalf("unexpected fallback label: %q", plain)
 	}
-	if !strings.Contains(lines.Rows[0], "\x1b]8;;file:///tmp/diagram.png\x07") {
-		t.Fatalf("expected OSC 8 file:// hyperlink on fallback: %q", lines.Rows[0])
+	if !strings.Contains(rows[0], "\x1b]8;;file:///tmp/diagram.png\x07") {
+		t.Fatalf("expected OSC 8 file:// hyperlink on fallback: %q", rows[0])
 	}
 }
 
@@ -118,8 +118,8 @@ func TestImageDirectKittyAndITerm2ThroughEngine(t *testing.T) {
 			}
 
 			// Show an overlay on top of the image and verify it renders cleanly without panic or corruption.
-			ov := widget.NewBox(widget.NewText("Modal Dialog", 0, 0), widget.BoxOptions{Border: widget.BorderRounded})
-			eng.ShowOverlay(ov, tui.OverlayOptions{Anchor: tui.AnchorCenter, Width: tui.Fixed(24)})
+			ov := tui.Box(tui.Text("Modal Dialog"), tui.BoxOptions{Border: tui.BorderRounded})
+			eng.ShowOverlay(ov, tui.OverlayOptions{Anchor: tui.AnchorCenter, Width: tui.Cells(24)})
 			eng.RenderNow()
 			if !strings.Contains(strings.Join(ht.ScreenLines(), "\n"), "Modal Dialog") {
 				t.Fatalf("expected overlay visible over image")

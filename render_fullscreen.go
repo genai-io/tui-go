@@ -2,7 +2,7 @@ package tui
 
 import (
 	"bytes"
-	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/genai-io/tui-go/ansi"
@@ -11,11 +11,12 @@ import (
 
 // fullscreenRenderer implements ModeFullscreen (?1049h) with line-based
 // differential rendering, synchronized output (DEC 2026), reusable frame write
-// buffers, and O(viewport) scroll-only FrameCache reuse.
+// buffers, and O(viewport) virtualized List rendering.
 type fullscreenRenderer struct {
 	prevScreen   []string
 	nextScreen   []string // double-buffered row slice reused across frames
 	frameBuf     bytes.Buffer
+	scratch      frameScratch
 	prevWidth    int
 	prevHeight   int
 	lastFrame    *LayoutFrame
@@ -43,8 +44,6 @@ func (r *fullscreenRenderer) enter(t term.Terminal, mouseEnabled bool) {
 	seq.WriteString(seqEnableScheme)
 	seq.WriteString(seqQueryBgColor)
 	if mouseEnabled {
-		// Multiplexers (tmux/zellij/screen) can lag under all-motion tracking;
-		// button-motion preserves clicks, wheel, and drags without flooding.
 		if t.Multiplexer() {
 			seq.WriteString(seqMouseBtnMotion)
 		} else {
@@ -66,7 +65,6 @@ func (r *fullscreenRenderer) leave(t term.Terminal, dumpLines []string) {
 	seq.WriteString(seqExitAltScreen)
 	_, _ = t.Write([]byte(seq.String()))
 
-	// Optionally write the rendered transcript into the primary screen on exit.
 	if len(dumpLines) > 0 {
 		var out strings.Builder
 		for _, line := range dumpLines {
@@ -91,15 +89,9 @@ func (r *fullscreenRenderer) render(
 	h := max(1, size.Height)
 	ctx.Viewport = term.Size{Width: w, Height: h}
 
-	// Reuse component output when only viewport/scroll state changed.
-	var reusable FrameCache
-	if !opts.contentChanged && r.lastFrame != nil && r.lastFrame.Width == w {
-		reusable = r.lastFrame.Cache
-	}
+	frame := renderLayoutFrame(ctx, root, w, h, &r.scratch)
 
-	frame := RenderLayoutFrame(ctx, root, w, h, reusable)
-
-	// 1. Strip OSC 133 prompt markers (zero-alloc when absent) & resolve fake cursors.
+	// 1. Strip OSC 133 prompt markers (zero-alloc when absent) & resolve soft cursors.
 	screen := frame.Lines
 	for i, l := range screen {
 		if strings.HasPrefix(l, "\x1b]133;") {
@@ -112,12 +104,13 @@ func (r *fullscreenRenderer) render(
 			break
 		}
 	}
-	screen = ansi.ResolveSoftCursors(screen, opts.hardwareCursor)
-
-	// 2. Apply fullscreen in-page search highlights and text selection BEFORE overlays
-	// so modal overlays cleanly cover underlying transcript highlights.
-	screen = applySearchHighlights(screen, frame, opts.search, ctx.ThemeOrDefault())
-	screen = applySelection(screen, frame, opts.selection, ctx.ThemeOrDefault())
+	// 2. Apply fullscreen in-page search highlights and text selection BEFORE overlays.
+	hasPost := (opts.search != nil && opts.search.active) || (opts.selection != nil && opts.selection.active)
+	if hasPost {
+		screen = ansi.ResolveSoftCursors(screen, opts.hardwareCursor)
+		screen = applySearchHighlights(screen, frame, opts.search, ctx.ThemeOrDefault())
+		screen = applySelection(screen, frame, opts.selection, ctx.ThemeOrDefault())
+	}
 
 	// 3. Composite overlays on top of the viewport rows.
 	screen, overlayLayouts := compositeOverlays(screen, overlays, ctx, w, h)
@@ -128,12 +121,11 @@ func (r *fullscreenRenderer) render(
 		screen = append(screen, "")
 	}
 
-	// 4. Resolve software cursors across both base content and composited overlays,
-	// then extract & strip CursorMarker for hardware cursor / IME positioning.
+	// 4. Resolve software cursors across base content and overlays, then extract IME cursor.
 	screen = ansi.ResolveSoftCursors(screen, opts.hardwareCursor)
 	screen, cursorPos := ansi.ExtractCursor(screen, h)
 
-	// 6. Enforce width clamp & append SegmentReset into double-buffered slice.
+	// 5. Enforce width clamp into double-buffered slice without per-row SegmentReset concat.
 	if cap(r.nextScreen) < h {
 		r.nextScreen = make([]string, h)
 	} else {
@@ -149,13 +141,11 @@ func (r *fullscreenRenderer) render(
 				line = ansi.Slice(line, 0, w)
 			}
 		}
-		r.nextScreen[i] = line + ansi.SegmentReset
+		r.nextScreen[i] = line
 	}
 
 	fullRedraw := len(r.prevScreen) == 0 || r.prevWidth != w || r.prevHeight != h
 
-	// When direct Kitty placements (\x1b_G) shift or vanish on scroll/resize,
-	// clear active placements before redrawing surviving ones to avoid ghosts.
 	clearDirectKitty := false
 	for row := 0; row < len(r.prevScreen); row++ {
 		if strings.Contains(r.prevScreen[row], "\x1b_G") {
@@ -180,18 +170,26 @@ func (r *fullscreenRenderer) render(
 		r.frameBuf.WriteString("\x1b[2J")
 	}
 
-	// Line-based differential emit: unchanged rows are skipped in O(1), except
-	// surviving direct Kitty rows after a placement clear.
+	var numBuf [32]byte
 	for row := 0; row < h; row++ {
-		forceKitty := clearDirectKitty && strings.Contains(r.nextScreen[row], "\x1b_G")
-		if !fullRedraw && !forceKitty && row < len(r.prevScreen) && r.nextScreen[row] == r.prevScreen[row] {
+		line := r.nextScreen[row]
+		forceKitty := clearDirectKitty && strings.Contains(line, "\x1b_G")
+		if !fullRedraw && !forceKitty && row < len(r.prevScreen) && line == r.prevScreen[row] {
 			continue
 		}
-		fmt.Fprintf(&r.frameBuf, "\x1b[%d;1H\x1b[2K%s", row+1, r.nextScreen[row])
+		r.frameBuf.WriteString("\x1b[")
+		r.frameBuf.Write(strconv.AppendInt(numBuf[:0], int64(row+1), 10))
+		r.frameBuf.WriteString(";1H\x1b[2K")
+		r.frameBuf.WriteString(line)
+		r.frameBuf.WriteString(ansi.SegmentReset)
 	}
 
 	if cursorPos != nil {
-		fmt.Fprintf(&r.frameBuf, "\x1b[%d;%dH", cursorPos.Row+1, min(w, cursorPos.Col+1))
+		r.frameBuf.WriteString("\x1b[")
+		r.frameBuf.Write(strconv.AppendInt(numBuf[:0], int64(cursorPos.Row+1), 10))
+		r.frameBuf.WriteByte(';')
+		r.frameBuf.Write(strconv.AppendInt(numBuf[:0], int64(min(w, cursorPos.Col+1)), 10))
+		r.frameBuf.WriteByte('H')
 		if opts.hardwareCursor {
 			r.frameBuf.WriteString(seqShowCursor)
 		} else {
@@ -212,8 +210,6 @@ func (r *fullscreenRenderer) render(
 	return renderResult{frame: frame, overlays: overlayLayouts}
 }
 
-// clampITerm2Line suppresses a multi-row iTerm2 sequence whose upward cursor
-// jump (\x1b[<n>A) would cross above viewport row 0 when partially scrolled out.
 func clampITerm2Line(line string, row int) string {
 	idx := strings.Index(line, "\x1b]1337;File=")
 	if idx < 4 || line[idx-1] != 'A' {

@@ -1,7 +1,7 @@
 // Package tui implements a lightweight, line-based differential Terminal User
-// Interface engine inspired by pi-tui, designed around Go idioms: small
-// orthogonal interfaces, versioned immutable line caches, declarative Flex
-// layout, composable overlays, and dual rendering backends (AltScreen & MainScreen).
+// Interface engine designed for streaming AI Agent CLIs: minimal component
+// contracts, O(viewport) virtualized lists, intent-based layout primitives,
+// composable overlays, and dual Fullscreen / Inline rendering backends.
 package tui
 
 import (
@@ -10,17 +10,6 @@ import (
 	"github.com/genai-io/tui-go/theme"
 )
 
-// Lines holds a component's rendered rows for a specific width.
-//
-// Callers must treat Rows as read-only: components return cached slices across
-// frames, and parent containers use (Width, Version) to skip rebuilding
-// unchanged subtrees in O(1).
-type Lines struct {
-	Rows    []string
-	Width   int
-	Version uint64
-}
-
 // RenderContext carries immutable frame-wide state down the component tree.
 type RenderContext struct {
 	Theme         *theme.Theme
@@ -28,7 +17,7 @@ type RenderContext struct {
 	ImageProtocol ansi.ImageProtocol
 	// EmitRaw queues raw terminal control sequences (such as Kitty virtual image
 	// uploads) to be flushed inside the current frame's synchronized update header
-	// before rows are drawn. Nil in standalone unit renders without an Engine.
+	// before rows are drawn. Nil in standalone unit renders without an App.
 	EmitRaw func(seq string)
 }
 
@@ -42,30 +31,36 @@ func (ctx RenderContext) ThemeOrDefault() *theme.Theme {
 
 // Component is the minimal contract every UI element implements.
 // Width is always passed top-down on render so resize never goes stale.
+// Returned slices must be treated as read-only by callers.
 type Component interface {
-	Render(ctx RenderContext, width int) Lines
+	Render(ctx RenderContext, width int) []string
 }
 
-// Invalidator clears any cached render output (e.g., on theme or state change).
+// Func adapts a plain render function into a Component.
+type Func func(ctx RenderContext, width int) []string
+
+func (f Func) Render(ctx RenderContext, width int) []string {
+	if f == nil {
+		return nil
+	}
+	return f(ctx, width)
+}
+
+// Invalidator clears any cached render output (e.g., on theme or protocol switch).
 type Invalidator interface {
 	Invalidate()
 }
 
-// KeyResult reports how a component handled a keyboard or paste event.
-type KeyResult struct {
-	Handled bool
-	Render  bool // request a frame render (defaults to true when Handled is true unless SuppressRender is set)
-	Quit    bool
-}
-
 // KeyHandler is implemented by components that accept keyboard input when focused.
+// Returning true consumes the event and signals that UI state may have changed.
 type KeyHandler interface {
-	HandleKey(e term.KeyEvent) KeyResult
+	HandleKey(e KeyEvent) bool
 }
 
 // PasteHandler is implemented by components that accept bracketed paste events.
+// Returning true consumes the event and signals that UI state may have changed.
 type PasteHandler interface {
-	HandlePaste(e term.PasteEvent) KeyResult
+	HandlePaste(e PasteEvent) bool
 }
 
 // MouseResult reports how a component handled a mouse event.
@@ -73,12 +68,11 @@ type MouseResult struct {
 	Handled bool
 	Capture bool // route subsequent drag/release events to this component
 	Focus   bool // transfer keyboard focus to this component
-	Render  bool // request a render
 }
 
 // MouseHandler is implemented by components that handle normalized mouse events.
 type MouseHandler interface {
-	HandleMouse(e term.MouseEvent) MouseResult
+	HandleMouse(e MouseEvent) MouseResult
 }
 
 // Focusable is implemented by components that track focus and emit
@@ -88,7 +82,7 @@ type Focusable interface {
 	Focused() bool
 }
 
-// ChildHolder exposes children for recursive invalidation and focus/mount checks.
+// ChildHolder exposes children for recursive invalidation and traversal.
 type ChildHolder interface {
 	Children() []Component
 }
@@ -108,151 +102,80 @@ func InvalidateTree(c Component) {
 	}
 }
 
-// Cache can be embedded in any component to cache rendered Lines by
-// (width, theme.Version) and automatically bump Version when rebuilt.
-type Cache struct {
-	last         Lines
+type listHook struct {
+	list *List
+	idx  int
+}
+
+type nodeAccess interface {
+	attachList(list *List, idx int)
+	detachList(list *List)
+	nodeVersion() uint64
+}
+
+// Node is a zero-value embeddable base for stateful or cached components.
+//
+// Embed tui.Node in a component struct, call Changed() whenever state mutates,
+// and wrap Render with Cache(ctx, width, build) to automatically memoize rows
+// by (width, theme.Version) and notify parent List containers in O(1).
+type Node struct {
+	rows         []string
+	width        int
 	themeVersion uint64
-	dirty        bool
 	version      uint64
+	dirty        bool
+	hasCache     bool
+	hook         listHook
 }
 
-// Invalidate marks the cached output stale so the next Render call recomputes it.
-func (c *Cache) Invalidate() {
-	c.dirty = true
-}
-
-// Render returns the cached Lines if width and theme.Version match and the
-// cache has not been invalidated; otherwise it invokes build(width) and bumps
-// Version.
-func (c *Cache) Render(ctx RenderContext, width int, build func(width int) []string) Lines {
-	tVer := ctx.ThemeOrDefault().Version
-	if !c.dirty && c.last.Rows != nil && c.last.Width == width && c.themeVersion == tVer {
-		return c.last
+// Changed marks the node's state modified so its cache rebuilds on the next
+// render and any enclosing List updates only this slot in O(1).
+func (n *Node) Changed() {
+	n.dirty = true
+	n.version++
+	if n.hook.list != nil {
+		n.hook.list.markChildDirty(n.hook.idx)
 	}
-	c.version++
+}
+
+// Invalidate implements Invalidator.
+func (n *Node) Invalidate() {
+	n.Changed()
+}
+
+// Cache returns the memoized rows when width and theme.Version match and
+// Changed() has not been called; otherwise it invokes build(width), caches the
+// result, and returns it.
+func (n *Node) Cache(ctx RenderContext, width int, build func(width int) []string) []string {
+	tVer := ctx.ThemeOrDefault().Version
+	if n.hasCache && !n.dirty && n.width == width && n.themeVersion == tVer {
+		return n.rows
+	}
 	rows := build(width)
 	if rows == nil {
 		rows = []string{}
 	}
-	c.last = Lines{Rows: rows, Width: width, Version: c.version}
-	c.themeVersion = tVer
-	c.dirty = false
-	return c.last
-}
-
-// childKey records a child's last rendered identity for O(1) subtree reuse.
-type childKey struct {
-	comp    Component
-	version uint64
-	width   int
-	count   int
-}
-
-// Container stacks child components vertically and reuses its concatenated line
-// slice whenever all children return unchanged (Width, Version) pairs.
-type Container struct {
-	children []Component
-	prevKeys []childKey
-	parts    []Lines // reused across Render calls to avoid per-frame slice allocs
-	cached   Lines
-	version  uint64
-	dirty    bool
-}
-
-// NewContainer creates a vertical Container initialized with children.
-func NewContainer(children ...Component) *Container {
-	c := &Container{dirty: true}
-	c.children = append(c.children, children...)
-	return c
-}
-
-func (c *Container) Add(comp Component) {
-	if comp == nil {
-		return
+	n.rows = rows
+	n.width = width
+	n.themeVersion = tVer
+	n.dirty = false
+	n.hasCache = true
+	if n.version == 0 {
+		n.version = 1
 	}
-	c.children = append(c.children, comp)
-	c.dirty = true
+	return n.rows
 }
 
-func (c *Container) Remove(comp Component) {
-	for i, ch := range c.children {
-		if ch == comp {
-			c.children = append(c.children[:i], c.children[i+1:]...)
-			c.dirty = true
-			return
-		}
+func (n *Node) attachList(list *List, idx int) {
+	n.hook = listHook{list: list, idx: idx}
+}
+
+func (n *Node) detachList(list *List) {
+	if n.hook.list == list {
+		n.hook = listHook{}
 	}
 }
 
-func (c *Container) Clear() {
-	c.children = c.children[:0]
-	c.prevKeys = c.prevKeys[:0]
-	c.dirty = true
-}
-
-func (c *Container) Children() []Component { return c.children }
-
-func (c *Container) Invalidate() {
-	c.dirty = true
-	for _, ch := range c.children {
-		InvalidateTree(ch)
-	}
-}
-
-func (c *Container) Render(ctx RenderContext, width int) Lines {
-	if len(c.children) == 0 {
-		if !c.dirty && c.cached.Width == width && len(c.cached.Rows) == 0 && c.cached.Rows != nil {
-			return c.cached
-		}
-		c.version++
-		c.cached = Lines{Rows: []string{}, Width: width, Version: c.version}
-		c.prevKeys = c.prevKeys[:0]
-		c.dirty = false
-		return c.cached
-	}
-
-	if cap(c.parts) < len(c.children) {
-		c.parts = make([]Lines, len(c.children))
-	} else {
-		c.parts = c.parts[:len(c.children)]
-	}
-	unchanged := !c.dirty && c.cached.Width == width && len(c.prevKeys) == len(c.children)
-	total := 0
-
-	for i, ch := range c.children {
-		part := ch.Render(ctx, width)
-		c.parts[i] = part
-		total += len(part.Rows)
-		if unchanged {
-			k := c.prevKeys[i]
-			if k.comp != ch || k.version != part.Version || k.width != part.Width || k.count != len(part.Rows) {
-				unchanged = false
-			}
-		}
-	}
-
-	if unchanged {
-		return c.cached
-	}
-
-	out := make([]string, 0, total)
-	if cap(c.prevKeys) < len(c.children) {
-		c.prevKeys = make([]childKey, len(c.children))
-	} else {
-		c.prevKeys = c.prevKeys[:len(c.children)]
-	}
-	for i, part := range c.parts {
-		out = append(out, part.Rows...)
-		c.prevKeys[i] = childKey{
-			comp:    c.children[i],
-			version: part.Version,
-			width:   part.Width,
-			count:   len(part.Rows),
-		}
-	}
-	c.version++
-	c.cached = Lines{Rows: out, Width: width, Version: c.version}
-	c.dirty = false
-	return c.cached
+func (n *Node) nodeVersion() uint64 {
+	return n.version
 }

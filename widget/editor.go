@@ -6,7 +6,6 @@ import (
 
 	"github.com/genai-io/tui-go"
 	"github.com/genai-io/tui-go/ansi"
-	"github.com/genai-io/tui-go/term"
 )
 
 // Completion represents a replacement proposed by an Editor Completer.
@@ -38,7 +37,7 @@ type editorSnapshot struct {
 // word navigation, input history, completion hook, and ansi.CursorMarker IME
 // alignment.
 type Editor struct {
-	tui.Cache
+	tui.Node
 	prompt          string
 	placeholder     string
 	maxVisibleLines int
@@ -142,8 +141,11 @@ func (e *Editor) SetFocused(focused bool) {
 		return
 	}
 	e.focused = focused
-	e.Invalidate()
+	e.Changed()
 }
+
+// Cursor returns the zero-based (row, col) rune position of the editing cursor.
+func (e *Editor) Cursor() (row, col int) { return e.row, e.col }
 
 // Text returns the editor's current plain text content.
 func (e *Editor) Text() string {
@@ -171,7 +173,7 @@ func (e *Editor) SetText(text string) {
 	e.row = len(e.lines) - 1
 	e.col = len(e.lines[e.row])
 	e.histIdx = -1
-	e.Invalidate()
+	e.Changed()
 }
 
 // AddHistory records a submitted prompt for Up/Down history recall.
@@ -187,18 +189,18 @@ func (e *Editor) AddHistory(entry string) {
 	e.histIdx = -1
 }
 
-func (e *Editor) HandlePaste(p term.PasteEvent) tui.KeyResult {
+func (e *Editor) HandlePaste(p tui.PasteEvent) bool {
 	if p.Text == "" {
-		return tui.KeyResult{}
+		return false
 	}
 	e.pushUndo()
 	e.insertString(normalizeEditorNewlines(p.Text))
-	return tui.KeyResult{Handled: true, Render: true}
+	return true
 }
 
-func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
+func (e *Editor) HandleKey(k tui.KeyEvent) bool {
 	switch k.Code {
-	case term.KeyTab:
+	case tui.KeyTab:
 		if e.completer != nil {
 			if comp, ok := e.completer(e.Text(), e.row, e.col); ok {
 				e.pushUndo()
@@ -206,41 +208,41 @@ func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
 					e.backspaceRaw()
 				}
 				e.insertString(comp.Text)
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			}
 		}
-		return tui.KeyResult{}
+		return false
 
-	case term.KeyEnter:
-		if k.Mod.Has(term.ModShift) || k.Mod.Has(term.ModAlt) {
+	case tui.KeyEnter:
+		if k.Mod.Has(tui.ModShift) || k.Mod.Has(tui.ModAlt) {
 			e.pushUndo()
 			e.insertNewline()
-			return tui.KeyResult{Handled: true, Render: true}
+			return true
 		}
 		text := e.Text()
 		if e.onSubmit != nil {
 			e.onSubmit(text)
 		}
-		return tui.KeyResult{Handled: true, Render: true}
+		return true
 
-	case term.KeyBackspace:
-		if k.Mod.Has(term.ModAlt) {
+	case tui.KeyBackspace:
+		if k.Mod.Has(tui.ModAlt) {
 			e.killWordBackward()
-			return tui.KeyResult{Handled: true, Render: true}
+			return true
 		}
 		e.pushUndo()
 		e.backspaceRaw()
-		return tui.KeyResult{Handled: true, Render: true}
+		return true
 
-	case term.KeyDelete:
+	case tui.KeyDelete:
 		e.pushUndo()
 		e.deleteForward()
-		return tui.KeyResult{Handled: true, Render: true}
+		return true
 
-	case term.KeyLeft:
-		if k.Mod.Has(term.ModAlt) || k.Mod.Has(term.ModCtrl) {
+	case tui.KeyLeft:
+		if k.Mod.Has(tui.ModAlt) || k.Mod.Has(tui.ModCtrl) {
 			e.moveWordBackward()
-			return tui.KeyResult{Handled: true, Render: true}
+			return true
 		}
 		if e.col > 0 {
 			e.col--
@@ -248,13 +250,13 @@ func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
 			e.row--
 			e.col = len(e.lines[e.row])
 		}
-		e.Invalidate()
-		return tui.KeyResult{Handled: true, Render: true}
+		e.Changed()
+		return true
 
-	case term.KeyRight:
-		if k.Mod.Has(term.ModAlt) || k.Mod.Has(term.ModCtrl) {
+	case tui.KeyRight:
+		if k.Mod.Has(tui.ModAlt) || k.Mod.Has(tui.ModCtrl) {
 			e.moveWordForward()
-			return tui.KeyResult{Handled: true, Render: true}
+			return true
 		}
 		if e.col < len(e.lines[e.row]) {
 			e.col++
@@ -262,54 +264,50 @@ func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
 			e.row++
 			e.col = 0
 		}
-		e.Invalidate()
-		return tui.KeyResult{Handled: true, Render: true}
+		e.Changed()
+		return true
 
-	case term.KeyUp:
+	case tui.KeyUp:
 		if e.row > 0 {
 			e.row--
 			e.col = min(e.col, len(e.lines[e.row]))
-			e.Invalidate()
-			return tui.KeyResult{Handled: true, Render: true}
+			e.Changed()
+			return true
 		}
-		if e.historyUp() {
-			return tui.KeyResult{Handled: true, Render: true}
-		}
-		return tui.KeyResult{Handled: true}
+		e.historyUp()
+		return true
 
-	case term.KeyDown:
+	case tui.KeyDown:
 		if e.row+1 < len(e.lines) {
 			e.row++
 			e.col = min(e.col, len(e.lines[e.row]))
-			e.Invalidate()
-			return tui.KeyResult{Handled: true, Render: true}
+			e.Changed()
+			return true
 		}
-		if e.historyDown() {
-			return tui.KeyResult{Handled: true, Render: true}
-		}
-		return tui.KeyResult{Handled: true}
+		e.historyDown()
+		return true
 
-	case term.KeyHome:
+	case tui.KeyHome:
 		e.col = 0
-		e.Invalidate()
-		return tui.KeyResult{Handled: true, Render: true}
+		e.Changed()
+		return true
 
-	case term.KeyEnd:
+	case tui.KeyEnd:
 		e.col = len(e.lines[e.row])
-		e.Invalidate()
-		return tui.KeyResult{Handled: true, Render: true}
+		e.Changed()
+		return true
 
-	case term.KeyRune:
-		if k.Mod.Has(term.ModCtrl) {
+	case tui.KeyRune:
+		if k.Mod.Has(tui.ModCtrl) {
 			switch k.Rune {
 			case 'a':
 				e.col = 0
-				e.Invalidate()
-				return tui.KeyResult{Handled: true, Render: true}
+				e.Changed()
+				return true
 			case 'e':
 				e.col = len(e.lines[e.row])
-				e.Invalidate()
-				return tui.KeyResult{Handled: true, Render: true}
+				e.Changed()
+				return true
 			case 'u':
 				if e.col > 0 {
 					e.pushUndo()
@@ -318,7 +316,7 @@ func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
 					e.col = 0
 					e.notifyChanged()
 				}
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'k':
 				if e.col < len(e.lines[e.row]) {
 					e.pushUndo()
@@ -326,45 +324,45 @@ func (e *Editor) HandleKey(k term.KeyEvent) tui.KeyResult {
 					e.lines[e.row] = e.lines[e.row][:e.col]
 					e.notifyChanged()
 				}
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'w':
 				e.killWordBackward()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'y':
 				if len(e.killRing) > 0 {
 					e.pushUndo()
 					e.insertString(e.killRing[len(e.killRing)-1])
 				}
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'z':
 				e.Undo()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'j':
 				e.pushUndo()
 				e.insertNewline()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			}
-			return tui.KeyResult{}
+			return false
 		}
-		if k.Mod.Has(term.ModAlt) {
+		if k.Mod.Has(tui.ModAlt) {
 			switch unicode.ToLower(k.Rune) {
 			case 'b':
 				e.moveWordBackward()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'f':
 				e.moveWordForward()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			case 'z':
 				e.Redo()
-				return tui.KeyResult{Handled: true, Render: true}
+				return true
 			}
-			return tui.KeyResult{}
+			return false
 		}
 		e.pushUndo()
 		e.insertRune(k.Rune)
-		return tui.KeyResult{Handled: true, Render: true}
+		return true
 	}
-	return tui.KeyResult{}
+	return false
 }
 
 func (e *Editor) moveWordBackward() {
@@ -373,7 +371,7 @@ func (e *Editor) moveWordBackward() {
 		if e.row > 0 {
 			e.row--
 			e.col = len(e.lines[e.row])
-			e.Invalidate()
+			e.Changed()
 		}
 		return
 	}
@@ -388,7 +386,7 @@ func (e *Editor) moveWordBackward() {
 		i--
 	}
 	e.col = i
-	e.Invalidate()
+	e.Changed()
 }
 
 func (e *Editor) moveWordForward() {
@@ -397,7 +395,7 @@ func (e *Editor) moveWordForward() {
 		if e.row+1 < len(e.lines) {
 			e.row++
 			e.col = 0
-			e.Invalidate()
+			e.Changed()
 		}
 		return
 	}
@@ -412,7 +410,7 @@ func (e *Editor) moveWordForward() {
 		i++
 	}
 	e.col = i
-	e.Invalidate()
+	e.Changed()
 }
 
 func (e *Editor) killWordBackward() {
@@ -546,14 +544,14 @@ func (e *Editor) applyHistoryText(text string) {
 }
 
 func (e *Editor) notifyChanged() {
-	e.Invalidate()
+	e.Changed()
 	if e.onChange != nil {
 		e.onChange(e.Text())
 	}
 }
 
-func (e *Editor) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return e.Cache.Render(ctx, width, func(w int) []string {
+func (e *Editor) Render(ctx tui.RenderContext, width int) []string {
+	return e.Cache(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		promptW := ansi.Width(e.prompt)
 		contentW := max(1, w-promptW)

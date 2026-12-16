@@ -40,7 +40,7 @@ type ImageOptions struct {
 // iTerm2 OSC 1337), gracefully falling back to a concise text summary with an
 // OSC 8 file:// hyperlink on terminals without graphics support.
 type Image struct {
-	tui.Cache
+	tui.Node
 	raw  []byte
 	opts ImageOptions
 
@@ -87,15 +87,15 @@ func (img *Image) Dimensions() (ansi.ImageSize, bool) { return img.dims, img.has
 func (img *Image) Invalidate() {
 	img.uploadedCols = 0
 	img.uploadedRows = 0
-	img.Cache.Invalidate()
+	img.Node.Invalidate()
 }
 
-func (img *Image) Render(ctx tui.RenderContext, width int) tui.Lines {
+func (img *Image) Render(ctx tui.RenderContext, width int) []string {
 	if ctx.ImageProtocol != img.lastProto {
 		img.lastProto = ctx.ImageProtocol
 		img.Invalidate()
 	}
-	return img.Cache.Render(ctx, width, func(cols int) []string {
+	return img.Cache(ctx, width, func(cols int) []string {
 		return img.renderRows(ctx, cols)
 	})
 }

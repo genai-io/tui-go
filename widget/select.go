@@ -6,18 +6,17 @@ import (
 
 	"github.com/genai-io/tui-go"
 	"github.com/genai-io/tui-go/ansi"
-	"github.com/genai-io/tui-go/term"
 )
 
-// SelectItem is one selectable choice in a SelectList.
+// SelectItem is one selectable choice in a Select component.
 type SelectItem struct {
 	Label       string
 	Value       string
 	Description string
 }
 
-// SelectListOptions configures a searchable SelectList.
-type SelectListOptions struct {
+// SelectOptions configures a keyboard & mouse navigable Select component.
+type SelectOptions struct {
 	Items      []SelectItem
 	MaxVisible int
 	Searchable bool
@@ -25,9 +24,9 @@ type SelectListOptions struct {
 	OnCancel   func()
 }
 
-// SelectList is a keyboard & mouse navigable, optionally filterable list.
-type SelectList struct {
-	tui.Cache
+// Select is a keyboard & mouse navigable, optionally fuzzy-filterable selector.
+type Select struct {
+	tui.Node
 	items      []SelectItem
 	filtered   []SelectItem
 	query      []rune
@@ -40,13 +39,13 @@ type SelectList struct {
 	onCancel   func()
 }
 
-// NewSelectList creates a SelectList.
-func NewSelectList(opts SelectListOptions) *SelectList {
+// NewSelect creates a Select component.
+func NewSelect(opts SelectOptions) *Select {
 	maxVis := opts.MaxVisible
 	if maxVis <= 0 {
 		maxVis = 8
 	}
-	s := &SelectList{
+	s := &Select{
 		items:      opts.Items,
 		searchable: opts.Searchable,
 		maxVisible: maxVis,
@@ -57,24 +56,24 @@ func NewSelectList(opts SelectListOptions) *SelectList {
 	return s
 }
 
-func (s *SelectList) Focused() bool { return s.focused }
+func (s *Select) Focused() bool { return s.focused }
 
-func (s *SelectList) SetFocused(focused bool) {
+func (s *Select) SetFocused(focused bool) {
 	if s.focused == focused {
 		return
 	}
 	s.focused = focused
-	s.Invalidate()
+	s.Changed()
 }
 
-func (s *SelectList) Selected() (SelectItem, bool) {
+func (s *Select) Selected() (SelectItem, bool) {
 	if s.selected < 0 || s.selected >= len(s.filtered) {
 		return SelectItem{}, false
 	}
 	return s.filtered[s.selected], true
 }
 
-func (s *SelectList) applyFilter() {
+func (s *Select) applyFilter() {
 	q := strings.ToLower(strings.TrimSpace(string(s.query)))
 	if q == "" {
 		s.filtered = s.items
@@ -92,10 +91,10 @@ func (s *SelectList) applyFilter() {
 		s.selected = max(0, len(s.filtered)-1)
 	}
 	s.ensureVisible()
-	s.Invalidate()
+	s.Changed()
 }
 
-func (s *SelectList) ensureVisible() {
+func (s *Select) ensureVisible() {
 	if s.selected < s.scrollTop {
 		s.scrollTop = s.selected
 	}
@@ -108,52 +107,51 @@ func (s *SelectList) ensureVisible() {
 	}
 }
 
-func (s *SelectList) HandleKey(k term.KeyEvent) tui.KeyResult {
+func (s *Select) HandleKey(k tui.KeyEvent) bool {
 	switch k.Code {
-	case term.KeyUp:
+	case tui.KeyUp:
 		if len(s.filtered) > 0 {
 			s.selected = (s.selected - 1 + len(s.filtered)) % len(s.filtered)
 			s.ensureVisible()
-			s.Invalidate()
+			s.Changed()
 		}
-		return tui.KeyResult{Handled: true, Render: true}
-	case term.KeyDown:
+		return true
+	case tui.KeyDown:
 		if len(s.filtered) > 0 {
 			s.selected = (s.selected + 1) % len(s.filtered)
 			s.ensureVisible()
-			s.Invalidate()
+			s.Changed()
 		}
-		return tui.KeyResult{Handled: true, Render: true}
-	case term.KeyEnter:
+		return true
+	case tui.KeyEnter:
 		if item, ok := s.Selected(); ok && s.onSelect != nil {
 			s.onSelect(item)
 		}
-		return tui.KeyResult{Handled: true, Render: true}
-	case term.KeyEscape:
+		return true
+	case tui.KeyEscape:
 		if s.onCancel != nil {
 			s.onCancel()
 		}
-		return tui.KeyResult{Handled: true, Render: true}
-	case term.KeyBackspace:
+		return true
+	case tui.KeyBackspace:
 		if s.searchable && len(s.query) > 0 {
 			s.query = s.query[:len(s.query)-1]
 			s.applyFilter()
-			return tui.KeyResult{Handled: true, Render: true}
 		}
-		return tui.KeyResult{Handled: true}
-	case term.KeyRune:
-		if s.searchable && !k.Mod.Has(term.ModCtrl) && !k.Mod.Has(term.ModAlt) {
+		return true
+	case tui.KeyRune:
+		if s.searchable && !k.Mod.Has(tui.ModCtrl) && !k.Mod.Has(tui.ModAlt) {
 			s.query = append(s.query, k.Rune)
 			s.applyFilter()
-			return tui.KeyResult{Handled: true, Render: true}
+			return true
 		}
 	}
-	return tui.KeyResult{}
+	return false
 }
 
-func (s *SelectList) HandleMouse(m term.MouseEvent) tui.MouseResult {
+func (s *Select) HandleMouse(m tui.MouseEvent) tui.MouseResult {
 	switch m.Type {
-	case term.MouseWheel:
+	case tui.MouseWheel:
 		if len(s.filtered) == 0 {
 			return tui.MouseResult{Handled: true}
 		}
@@ -163,10 +161,10 @@ func (s *SelectList) HandleMouse(m term.MouseEvent) tui.MouseResult {
 			s.selected = min(len(s.filtered)-1, s.selected+1)
 		}
 		s.ensureVisible()
-		s.Invalidate()
-		return tui.MouseResult{Handled: true, Render: true}
-	case term.MousePress:
-		if m.Button != term.MouseLeft {
+		s.Changed()
+		return tui.MouseResult{Handled: true}
+	case tui.MousePress:
+		if m.Button != tui.MouseLeft {
 			return tui.MouseResult{Handled: true}
 		}
 		listStartY := 0
@@ -176,18 +174,18 @@ func (s *SelectList) HandleMouse(m term.MouseEvent) tui.MouseResult {
 		idx := s.scrollTop + (m.Y - listStartY)
 		if idx >= 0 && idx < len(s.filtered) {
 			s.selected = idx
-			s.Invalidate()
+			s.Changed()
 			if s.onSelect != nil {
 				s.onSelect(s.filtered[idx])
 			}
-			return tui.MouseResult{Handled: true, Render: true}
+			return tui.MouseResult{Handled: true}
 		}
 	}
 	return tui.MouseResult{Handled: true}
 }
 
-func (s *SelectList) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cache.Render(ctx, width, func(w int) []string {
+func (s *Select) Render(ctx tui.RenderContext, width int) []string {
+	return s.Cache(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		var out []string
 

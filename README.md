@@ -1,77 +1,17 @@
 # tui-go
 
-A lightweight, line-based differential Terminal User Interface library for Go, inspired by [`@earendil-works/pi-tui`](https://github.com/earendil-works/pi) and designed for streaming agent CLIs.
+**Zero cell-buffer. O(viewport) streaming. Built for Go AI Agent CLIs.**
+
+`tui-go` is a lightweight, line-based differential Terminal User Interface engine for Go, inspired by [`pi-tui`](https://github.com/earendil-works/pi) and battle-tested as the rendering engine of [`san`](https://github.com/genai-io/san).
 
 - **Two direct dependencies**: `golang.org/x/term` and `github.com/charmbracelet/x/ansi` (zero external test dependencies).
-- **No 2D cell buffer**: Components render read-only `[]string` rows; renderers diff by line and flush inside Synchronized Output (`DEC 2026`) for tear-free updates.
-- **One component tree, two screen modes**: `ModeFullscreen` (`?1049h`, default, with optional `ExitDumpTranscript`) and `ModeInline` (primary screen) share the exact same tree and switch at runtime.
-- **Idiomatic Go**: Small orthogonal interfaces, versioned immutable `Lines{Rows, Width, Version}` skip-copy caching, struct-embedded `tui.Cache`, and single-goroutine UI ownership with `Engine.Update(func())`.
+- **O(viewport) streaming at any transcript length**: `tui.List` uses segmented prefix-sum indexing + O(1) dirty propagation, so appending a token at the tail of a **50,000-line** session renders in **~13 µs/frame (~75,000 FPS)** with zero full-document copies.
+- **First-principles API**: Components return `[]string`. Stateful nodes embed `tui.Node` and call `Changed()`. Layouts express intent (`VStack`, `HStack`, `Expand`, `Clamp`, `Fixed`, `When`, `Slot`) instead of CSS Flexbox boilerplate. Most apps import only `tui` and `tui/widget`.
+- **One tree, two screen modes**: `ModeFullscreen` (`?1049h`, default, with built-in mouse selection + OSC 52 copy, `Ctrl+F` search, scrollbar, OSC 8 links, OSC 133 prompt jumps, and `ExitDumpTranscript`) and `ModeInline` (primary screen) share the exact same tree and switch at runtime.
 
 ---
 
-## Why `tui-go`?
-
-Traditional terminal frameworks either model the screen as a 2D cell matrix (re-parsing ANSI into thousands of cells every frame) or push immutable lines into terminal scrollback (making historical output uneditable and fighting terminal reflow quirks).
-
-| Dimension | 2D Cell-Buffer Frameworks | `tui-go` (Pi-inspired Line Diff) |
-|---|---|---|
-| Diff unit | Individual terminal cells (`W × H`) | Whole ANSI lines (`H` string comparisons) |
-| Streaming performance | Full `View() string` → ANSI parse → cell diff | `tui.Cache` + `Container` O(1) subtree skip → line diff |
-| Scrolling long transcripts | Rebuilds visible viewport string | `FrameCache` reuses child output → **O(viewport)** |
-| Layout | Manual height/newline arithmetic | Declarative Flex (`VStack`, `HStack`, `ScrollView`, `Visible`) |
-| Modals / Pickers | Full-screen switch or docked hacks | ANSI-aware column-spliced `Overlay` stack (CJK-safe) |
-| CJK / IME cursor | Manual `(X, Y)` offset math | Zero-width `ansi.CursorMarker` extracted after compositing |
-| Dependencies | Heavy framework + renderer stack | `golang.org/x/term` + `github.com/charmbracelet/x/ansi` |
-
----
-
-## Architecture
-
-```text
-  Background goroutines (LLM stream, tools, timers, SIGWINCH, stdin)
-                                │
-                                │  engine.Update(func() { ... })
-                                ▼
-  ┌──────────────────────────────────────────────────────────────┐
-  │               Engine (single-owner UI goroutine)             │
-  │  · 60fps frame coalescing · Focus & OverlayStack · Mouse/Key │
-  └─────────────────────────────┬────────────────────────────────┘
-                                │
-                                ▼
-  ┌──────────────────────────────────────────────────────────────┐
-  │            Flex Layout Tree  (VStack / HStack / ScrollView)  │
-  │  · Top-down width on every Render(ctx, width) -> Lines       │
-  │  · Container skips unchanged subtrees in O(1) via Version    │
-  │  · Scroll-only frames reuse FrameCache in O(viewport)        │
-  └─────────────────────────────┬────────────────────────────────┘
-                                │
-                                ▼
-  ┌──────────────────────────────────────────────────────────────┐
-  │                 Viewport Post-Processing Pipeline            │
-  │  1. Strip OSC 133 markers & resolve software cursors         │
-  │  2. Apply in-page search highlights & text selection         │
-  │  3. Composite Z-ordered Overlays (CJK-safe column splice)    │
-  │  4. Extract & strip ansi.CursorMarker -> hardware IME cursor │
-  │  5. Clamp width & terminate every row with SegmentReset      │
-  └──────────────┬────────────────────────────────┬──────────────┘
-                 │                                │
-                 ▼                                ▼
-  ┌──────────────────────────┐     ┌─────────────────────────────┐
-  │  ModeFullscreen (?1049h) │     │  ModeInline (Primary Screen)│
-  │  · Line diff (\x1b[r;1H) │     │  · Line diff (relative CUD) │
-  │  · Scrollbar drag/wheel  │     │  · pureRows reuse off-screen│
-  │  · Select + OSC 52 copy  │     │  · Full redraw on resize    │
-  │  · Search / OSC 8 / 133  │     │                             │
-  │  · ExitDumpTranscript    │     │                             │
-  └──────────────┬───────────┘     └──────────────┬──────────────┘
-                 └──────────────┬─────────────────┘
-                                ▼  DEC 2026 (\x1b[?2026h ... \x1b[?2026l)
-                          term.Terminal (TTY / Headless)
-```
-
----
-
-## Quick Start
+## Quick Start (~40 lines)
 
 ```bash
 go get github.com/genai-io/tui-go
@@ -82,126 +22,119 @@ package main
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/genai-io/tui-go"
-	"github.com/genai-io/tui-go/term"
-	"github.com/genai-io/tui-go/theme"
 	"github.com/genai-io/tui-go/widget"
 )
 
 func main() {
-	doc := tui.NewContainer(
-		widget.NewText("Welcome to tui-go (Ctrl+C to quit)", 1, 0),
-	)
-	transcript := tui.NewScrollView(doc, tui.ScrollViewOptions{
-		Follow:    tui.FollowEnd,
-		Primary:   true,
-		Scrollbar: tui.ScrollbarAuto,
-	})
+	doc := tui.NewList(tui.Text("Welcome to tui-go (Ctrl+F search · Ctrl+C quit)").Pad(1, 0))
+	view := tui.Scroll(doc, tui.FollowEnd)
+	app := tui.New(tui.Options{ExitOutput: tui.ExitDumpTranscript})
 
-	var engine *tui.Engine
-	var editor *widget.Editor
-	editor = widget.NewEditor(widget.EditorOptions{
+	var ed *widget.Editor
+	ed = widget.NewEditor(widget.EditorOptions{
 		Prompt:      "❯ ",
-		Placeholder: "Type a message…",
+		Placeholder: "Ask anything…",
 		OnSubmit: func(text string) {
-			if text == "" {
+			prompt := strings.TrimSpace(text)
+			if prompt == "" {
 				return
 			}
-			editor.AddHistory(text)
-			editor.SetText("")
-			doc.Add(widget.NewText("❯ "+text, 1, 0))
-			transcript.ScrollToEnd()
-			engine.RequestRender()
+			ed.AddHistory(prompt)
+			ed.SetText("")
+			doc.Append(tui.Text("❯ "+prompt).Pad(1, 0), tui.Spacer(1))
+
+			reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
+			doc.Append(reply, tui.Spacer(1))
+			view.ScrollToEnd()
+
+			go func() {
+				for _, chunk := range []string{"Received **", prompt, "**.\n\nFast, clean, zero boilerplate."} {
+					time.Sleep(80 * time.Millisecond)
+					app.Update(func() { reply.Append(chunk) })
+				}
+			}()
 		},
 	})
 
-	status := widget.NewStatusBar()
-	status.SetLeft(func(th *theme.Theme) string { return "  ready" })
-	status.SetSegments(
-		widget.StatusSegment{Priority: 1, Text: func(th *theme.Theme) string { return th.Fg(th.Muted, "Ctrl+F search") }},
-		widget.StatusSegment{Priority: 2, Text: func(th *theme.Theme) string { return th.Fg(th.Dim, "Ctrl+C quit") }},
-	)
-
-	dock := tui.NewVStack(
-		tui.Flex(widget.NewRule(), tui.Shrink(0), tui.MinSize(1)),
-		tui.Flex(editor, tui.Shrink(1), tui.MinSize(1), tui.MaxSize(6)),
-		tui.Flex(widget.NewRule(), tui.Shrink(0), tui.MinSize(1)),
-		tui.Flex(status, tui.Shrink(1), tui.MinSize(1)),
-	)
-	root := tui.NewVStack(
-		tui.Flex(transcript, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)),
-		tui.Flex(dock, tui.BasisAuto(), tui.Shrink(1), tui.MinSize(1)),
-	)
-
-	engine = tui.New(tui.Options{
-		Mode:       tui.ModeFullscreen,
-		ExitOutput: tui.ExitDumpTranscript,
-	})
-	engine.SetRoot(root)
-	engine.SetFocus(editor)
-	engine.AddKeyListener(func(e term.KeyEvent) tui.KeyResult {
-		switch e.String() {
-		case "ctrl+c":
-			return tui.KeyResult{Handled: true, Quit: true}
-		case "ctrl+f":
-			engine.StartSearch()
-			return tui.KeyResult{Handled: true, Render: true}
-		}
-		return tui.KeyResult{}
-	})
-
-	_ = engine.Run(context.Background())
+	app.SetRoot(tui.VStack(
+		tui.Expand(view),
+		tui.Fixed(1, tui.Rule()),
+		tui.Clamp(1, 6, ed),
+		tui.Fixed(1, tui.Rule()),
+	))
+	app.SetFocus(ed)
+	app.Bind("ctrl+c", app.Quit)
+	app.Bind("ctrl+f", app.StartSearch)
+	_ = app.Run(context.Background())
 }
-```
-
-Run the full interactive example (streaming Markdown + tables + Command Palette overlay + runtime mode/theme switching):
-
-```bash
-go run ./examples/chat
 ```
 
 ---
 
-## Core Concepts
+## Runnable Prototypes
 
-### 1. Small Orthogonal Interfaces
-Implement only the capabilities your component needs:
+Try the three-tier example suite directly:
 
-- `Component` — `Render(ctx RenderContext, width int) Lines` (width is always passed top-down)
-- `Invalidator` — `Invalidate()` (recursively called on theme switches)
-- `KeyHandler` / `PasteHandler` / `MouseHandler` — input routing
-- `Focusable` — `SetFocused(bool)` / `Focused() bool` (emits `ansi.CursorMarker` for IME)
-- `LayoutProvider` — implemented by `VStack`, `HStack`, and `ScrollView`
+```bash
+go run ./examples/minimal  # ~40 lines: first-principles streaming chat
+go run ./examples/agent    # Full Agent CLI: Markdown, collapsible tool cards, docked Slot approval, Command Palette, mode/theme switch
+go run ./examples/stress   # 50,000-line live streaming stress monitor (µs/update, heap, +10k bursts)
+```
 
-Embed `tui.Cache` in any component to cache output by `(width, theme.Version)` with zero boilerplate:
+---
+
+## First-Principles Mental Model
+
+Terminal UIs boil down to four mechanics: **Component Tree → Column-Bounded `[]string` → Viewport Slice → Line Diff (`DEC 2026`)**.
+
+### 1. Minimal Component + Zero-Boilerplate `Node`
+Stateless views only implement `Render(ctx, width) []string` (or wrap a closure with `tui.Func`). Stateful or expensive views embed `tui.Node`, call `Changed()` on mutation, and memoize via `Cache(...)`:
 
 ```go
-type Greeting struct {
-	tui.Cache
-	name string
+type ToolCard struct {
+	tui.Node
+	title    string
+	expanded bool
 }
 
-func (g *Greeting) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return g.Cache.Render(ctx, width, func(w int) []string {
+func (c *ToolCard) Toggle() {
+	c.expanded = !c.expanded
+	c.Changed() // invalidates this node & marks its parent List slot dirty in O(1)
+}
+
+func (c *ToolCard) Render(ctx tui.RenderContext, width int) []string {
+	return c.Cache(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
-		return []string{th.Fg(th.Accent, "Hello, "+g.name)}
+		return []string{th.Fg(th.Accent, "● "+c.title)}
 	})
 }
 ```
 
-### 2. Fullscreen Built-ins
-When running in `ModeFullscreen`, `Engine` provides native-grade terminal ergonomics out of the box:
-- **Mouse scrolling**: Smooth wheel acceleration + clickable/draggable right-edge scrollbar.
-- **Text selection & copy**: Single-click drag (with edge auto-scroll), double-click word selection (path/identifier joiners), triple-click line selection, and automatic **OSC 52** clipboard copy (or custom `Options.OnCopy`).
-- **In-page search**: `Engine.StartSearch()` highlights all matches, jumps the viewport, and renders a floating match counter.
-- **Hyperlinks & prompt jumps**: Clickable **OSC 8** links (`Options.OnOpenURL`) and **OSC 133** prompt jumping (`JumpPrevPrompt` / `JumpNextPrompt`).
-- **Clean exit & suspend**: `ExitDumpTranscript` writes clean history back to the primary screen; `SIGTERM`/`SIGHUP`/panic recovery and `Engine.Suspend()` (`SIGTSTP`/`SIGCONT`) always restore terminal state.
+### 2. Intent-Based Layout + `Slot`
+`VStack` and `HStack` accept any `Component` directly (sized to natural content by default). Use five composable intent wrappers where needed:
 
-### 3. Dark & Light Themes + Color Profiles
-- `theme.DefaultDark()` and `theme.DefaultLight()` are WCAG-verified (`>= 4.5:1` foreground contrast, `>= 7.0:1` selection contrast).
-- `theme.DetectProfile()` honors `NO_COLOR`, `COLORTERM=truecolor|24bit`, and `TERM=*256color*` (with OKLab neutral-gray preservation on 256-color terminals like Apple Terminal).
-- Automatic dark/light background detection via **OSC 11** on startup and live **Mode 2031** updates.
+- `tui.Expand(c)` / `tui.ExpandWeight(c, w)` — fill remaining space
+- `tui.Fixed(n, c)` — lock exact row/column size
+- `tui.Clamp(min, max, c)` — bound size within `[min, max]`
+- `tui.When(cond, c)` / `tui.WhenSize(cond, c)` — conditional visibility
+- `tui.NewSlot(initial...)` — dynamically swap mounted child (e.g., Editor ↔ inline Approval bar) with automatic Focus / Key / Paste / Mouse forwarding
+
+### 3. Single-Owner Concurrency + Declarative Bindings
+- Background goroutines mutate UI state safely via `app.Update(func() { ... })`, which runs on `App.Run`'s goroutine and automatically schedules a coalesced frame (~60fps).
+- Components implement `HandleKey(e tui.KeyEvent) bool` (returning `true` consumes the key and schedules a render).
+- Global shortcuts use `app.Bind("ctrl+p", openPalette)` or `app.OnKey(func(e tui.KeyEvent) bool { ... })`.
+
+### 4. Built-in Fullscreen Terminal Ergonomics
+In `ModeFullscreen`, `App` provides native-grade terminal behavior out of the box:
+- **Mouse scrolling & scrollbar**: Accelerated wheel + clickable/draggable right-edge scrollbar.
+- **Selection & clipboard**: Click-drag (with edge auto-scroll), double-click word/path selection, triple-click line selection, and **OSC 52** copy (or `Options.OnCopy`).
+- **In-page search**: `app.StartSearch()` highlights matches, scrolls to active match, and renders a floating counter.
+- **Links, prompt jumps & clean exit**: Clickable **OSC 8** links (`Options.OnOpenURL`), **OSC 133** prompt navigation (`JumpPrevPrompt` / `JumpNextPrompt`), `ExitDumpTranscript`, `Suspend()` (`SIGTSTP`/`SIGCONT`), and panic-safe terminal restoration.
+- **Adaptive Dark/Light themes**: WCAG-verified `DefaultDark()` / `DefaultLight()`, OKLab ANSI-256 grayscale preservation, **OSC 11** startup detection, and live **Mode 2031** color-scheme updates.
 
 ---
 
@@ -209,27 +142,29 @@ When running in `ModeFullscreen`, `Engine` provides native-grade terminal ergono
 
 | Package | Responsibility |
 |---|---|
-| `github.com/genai-io/tui-go` | `Engine`, `Component`, `Cache`, `Container`, Flex `VStack`/`HStack`/`ScrollView`, `Overlay`, `Selection`, `Search`, Fullscreen & Inline renderers |
-| `github.com/genai-io/tui-go/ansi` | Grapheme-safe `Width`, `Strip`, `Truncate`, `Slice` (pure-ASCII zero-alloc fast path), `Wrap`, `Composite`, `Highlight`, `OSC52`, `Hyperlink`/`LinkAt`, `PromptStartMarker`, `CursorMarker` |
-| `github.com/genai-io/tui-go/term` | `Terminal` interface, Unix/fallback `TTY`, `InputDecoder` (Kitty/xterm keys, SGR mouse, paste, focus, OSC 11, Mode 2031), signal/suspend helpers, zero-dep `Headless` test terminal |
-| `github.com/genai-io/tui-go/theme` | Immutable `Theme` snapshots, `Style` builder, `DetectProfile`, `ContrastRatio`, OKLab ANSI-256 grayscale mapping |
-| `github.com/genai-io/tui-go/widget` | `Text`, `TruncatedText`, `Spacer`, `Rule`, `Box`, streaming block-cached `Markdown` (pluggable `CodeHighlighter`), multi-line `Editor` (Undo/Redo/KillRing/WordNav/Completer), searchable `SelectList`, priority-dropping `StatusBar`, `Spinner` |
+| `github.com/genai-io/tui-go` | `App`, `Component`, `Node`, O(viewport) `List`, `ScrollView`, `Slot`, `VStack`/`HStack`, `Expand`/`Clamp`/`Fixed`/`When`, `Text`/`Rule`/`Spacer`/`Box`, `Overlay`, Selection, Search, Fullscreen & Inline renderers, plus re-exported `KeyEvent`/`MouseEvent`/`Size`/`Theme`/`Style` aliases |
+| `github.com/genai-io/tui-go/widget` | High-value Agent CLI widgets: streaming block-cached `Markdown` (pluggable `CodeHighlighter`), multi-line `Editor` (Undo/Redo/KillRing/History/Completer/IME), searchable `Select`, priority-dropping `StatusBar`, `Spinner`, native Kitty/iTerm2 `Image` |
+| `github.com/genai-io/tui-go/ansi` | Grapheme-safe `Width` (zero-alloc ASCII+CSI+box-drawing fast path), `Strip`, `Truncate`, `Slice`, `Wrap`, `Composite`, `Highlight`, `OSC52`, `Hyperlink`/`LinkAt`, `PromptStartMarker`, `CursorMarker`, Kitty/iTerm2 image encoders |
+| `github.com/genai-io/tui-go/term` | `Terminal` interface, Unix/fallback `TTY`, `InputDecoder` (Kitty/xterm keys, SGR mouse, paste, focus, OSC 11, Mode 2031), signal/suspend helpers, zero-dep `Headless` virtual terminal |
+| `github.com/genai-io/tui-go/theme` | Immutable `Theme` snapshots, `Style` builder, `DetectProfile`, `ContrastRatio`, OKLab ANSI-256 mapping |
 
 ---
 
 ## Benchmarks & Testing
 
-Measured on Apple M5 (`go test -bench=. -benchmem ./...`):
+Measured on Apple M5 (`go test -bench=. -benchmem .`, end-to-end through `term.Headless`):
 
 | Benchmark | Time | Memory |
 |---|---|---|
-| 5,000-line Fullscreen live streaming frame | ~116 µs/op (~8,500 FPS) | 107 KB / 173 allocs |
-| 5,000-line Fullscreen scroll (`FrameCache`) | ~135 µs/op (~7,400 FPS) | 97 KB / 700 allocs |
-| 40-section Markdown streaming append | ~7.8 µs/op | 37 KB / 113 allocs |
+| 5,000-line Fullscreen live streaming frame | **~13.3 µs/op** (~75,000 FPS) | 11.5 KB / 80 allocs |
+| **50,000-line Fullscreen live streaming frame** | **~13.2 µs/op** (~75,800 FPS) | 11.8 KB / 79 allocs |
+| 5,000-line Fullscreen scroll | ~60.4 µs/op (~16,500 FPS) | 85.7 KB / 576 allocs |
+| **50,000-line Fullscreen scroll** | **~60.1 µs/op** (~16,600 FPS) | 85.7 KB / 576 allocs |
+| 40-section Markdown streaming append | ~7.3 µs/op | 37.6 KB / 109 allocs |
 | CJK Overlay line compositing | ~2.3 µs/op | 360 B / 11 allocs |
 | Pure ASCII `ansi.Slice` | ~34 ns/op | 0 B / 0 allocs |
 
-Run tests and benchmarks locally (pure in-memory via `term.Headless`):
+Notice that **5,000 and 50,000 lines take the exact same time** — rendering cost is strictly O(viewport), independent of transcript length.
 
 ```bash
 go vet ./...

@@ -8,89 +8,146 @@ import (
 	"github.com/genai-io/tui-go"
 	"github.com/genai-io/tui-go/ansi"
 	"github.com/genai-io/tui-go/term"
-	"github.com/genai-io/tui-go/theme"
 	"github.com/genai-io/tui-go/widget"
 )
 
 type countingComp struct {
-	tui.Cache
+	tui.Node
 	renders int
 	lines   []string
 }
 
-func (c *countingComp) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return c.Cache.Render(ctx, width, func(_ int) []string {
+func (c *countingComp) Render(ctx tui.RenderContext, width int) []string {
+	return c.Cache(ctx, width, func(_ int) []string {
 		c.renders++
 		return c.lines
 	})
 }
 
-func TestContainerSkipsUnchangedSubtrees(t *testing.T) {
+func TestListSkipsUnchangedSubtreesInO1(t *testing.T) {
 	a := &countingComp{lines: []string{"alpha"}}
 	b := &countingComp{lines: []string{"beta"}}
-	c := tui.NewContainer(a, b)
-	ctx := tui.RenderContext{Theme: theme.DefaultDark(), Viewport: term.Size{Width: 40, Height: 10}}
+	list := tui.NewList(a, b)
+	ctx := tui.RenderContext{Theme: tui.DefaultDark(), Viewport: tui.Size{Width: 40, Height: 10}}
 
-	l1 := c.Render(ctx, 40)
-	l2 := c.Render(ctx, 40)
-	if l1.Version != l2.Version {
-		t.Fatalf("expected unchanged Container version, got %d vs %d", l1.Version, l2.Version)
+	if got := list.RowCount(ctx, 40); got != 2 {
+		t.Fatalf("RowCount = %d, want 2", got)
+	}
+	if got := list.RowAt(ctx, 40, 1); got != "beta" {
+		t.Fatalf("RowAt(1) = %q, want beta", got)
 	}
 	if a.renders != 1 || b.renders != 1 {
 		t.Fatalf("expected 1 render each, got a=%d b=%d", a.renders, b.renders)
 	}
 
-	b.lines = []string{"beta-updated"}
-	b.Invalidate()
-	l3 := c.Render(ctx, 40)
-	if l3.Version == l2.Version {
-		t.Fatalf("expected Container version to bump after child invalidation")
+	// Second query without changes does zero re-renders.
+	if got := list.SliceRows(ctx, 40, 0, 2, nil); len(got) != 2 {
+		t.Fatalf("SliceRows len = %d, want 2", len(got))
+	}
+	if a.renders != 1 || b.renders != 1 {
+		t.Fatalf("expected 0 extra renders, got a=%d b=%d", a.renders, b.renders)
+	}
+
+	// Mutating only b via Changed() re-renders ONLY b (not a).
+	b.lines = []string{"beta-1", "beta-2"}
+	b.Changed()
+	if got := list.RowCount(ctx, 40); got != 3 {
+		t.Fatalf("RowCount after growth = %d, want 3", got)
+	}
+	if got := list.RowAt(ctx, 40, 2); got != "beta-2" {
+		t.Fatalf("RowAt(2) = %q, want beta-2", got)
 	}
 	if a.renders != 1 || b.renders != 2 {
 		t.Fatalf("expected only b to re-render, got a=%d b=%d", a.renders, b.renders)
 	}
 }
 
-func TestAltScreenFlexLayoutScrollReuseAndNarrowScreen(t *testing.T) {
+func TestSlotForwardsFocusKeysAndSwapsCleanly(t *testing.T) {
+	ht := term.NewHeadless(40, 6)
+	ed1 := widget.NewEditor(widget.EditorOptions{Prompt: "1> "})
+	ed2 := widget.NewEditor(widget.EditorOptions{Prompt: "2> "})
+	slot := tui.NewSlot(ed1)
+
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(tui.VStack(tui.Text("header"), slot))
+	app.SetFocus(slot)
+	app.RenderNow()
+
+	if !ed1.Focused() || ed2.Focused() {
+		t.Fatalf("expected ed1 focused via slot")
+	}
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: 'a'})
+	if ed1.Text() != "a" {
+		t.Fatalf("ed1 text = %q, want a", ed1.Text())
+	}
+
+	// Swap to ed2 -> focus transfers cleanly without changing App.Focused().
+	slot.Set(ed2)
+	app.RenderNow()
+	if ed1.Focused() || !ed2.Focused() {
+		t.Fatalf("expected focus transferred from ed1 to ed2")
+	}
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: 'b'})
+	if ed2.Text() != "b" {
+		t.Fatalf("ed2 text = %q, want b", ed2.Text())
+	}
+
+	// Clearing slot collapses to 0 rows cleanly.
+	slot.Clear()
+	app.RenderNow()
+	if strings.Contains(strings.Join(ht.ScreenLines(), "\n"), "2>") {
+		t.Fatalf("expected cleared slot to render 0 rows")
+	}
+}
+
+func TestAppBindShortcut(t *testing.T) {
+	ht := term.NewHeadless(40, 6)
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(tui.Text("ok"))
+
+	fired := false
+	app.Bind("ctrl+p", func() { fired = true })
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: 'p', Mod: tui.ModCtrl})
+	if !fired {
+		t.Fatalf("expected ctrl+p binding to fire")
+	}
+}
+
+func TestFullscreenLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 	ht := term.NewHeadless(40, 10)
-	doc := tui.NewContainer()
+	doc := tui.NewList()
 	nodes := make([]*countingComp, 20)
 	for i := range nodes {
 		nodes[i] = &countingComp{lines: []string{fmt.Sprintf("msg-%02d: hello world", i)}}
-		doc.Add(nodes[i])
+		doc.Append(nodes[i])
 	}
 
-	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{
-		Follow:    tui.FollowEnd,
-		Primary:   true,
-		Scrollbar: tui.ScrollbarAuto,
-	})
+	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
 	editor := widget.NewEditor(widget.EditorOptions{Placeholder: "Ask…"})
 	footer := widget.NewStatusBar()
-	footer.SetLeft(func(th *theme.Theme) string { return th.Fg(th.Accent, "FULL") })
+	footer.SetLeft(func(th *tui.Theme) string { return th.Fg(th.Accent, "FULL") })
 	footer.SetSegments(
-		widget.StatusSegment{Priority: 1, Text: func(th *theme.Theme) string { return "model-x" }},
-		widget.StatusSegment{Priority: 2, Text: func(th *theme.Theme) string { return "12k/200k" }},
-		widget.StatusSegment{Priority: 3, Text: func(th *theme.Theme) string { return "$0.12" }},
+		widget.StatusSegment{Priority: 1, Text: func(th *tui.Theme) string { return "model-x" }},
+		widget.StatusSegment{Priority: 2, Text: func(th *tui.Theme) string { return "12k/200k" }},
+		widget.StatusSegment{Priority: 3, Text: func(th *tui.Theme) string { return "$0.12" }},
 	)
 
-	// Responsive optional banner hidden when height < 12.
-	banner := widget.NewText("WIDE BANNER", 0, 0)
-	dock := tui.NewVStack(
-		tui.Flex(widget.NewRule(), tui.Shrink(0), tui.MinSize(1)),
-		tui.Flex(editor, tui.Shrink(1), tui.MinSize(1)),
-		tui.Flex(footer, tui.Shrink(1), tui.MinSize(1)),
+	banner := tui.Text("WIDE BANNER")
+	dock := tui.VStack(
+		tui.Fixed(1, tui.Rule()),
+		tui.Clamp(1, 6, editor),
+		footer,
 	)
-	root := tui.NewVStack(
-		tui.Flex(banner, tui.Visible(func(vp term.Size) bool { return vp.Height >= 12 })),
-		tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)),
-		tui.Flex(dock, tui.BasisAuto(), tui.Shrink(1), tui.MinSize(1)),
+	root := tui.VStack(
+		tui.WhenSize(func(vp tui.Size) bool { return vp.Height >= 12 }, banner),
+		tui.Expand(sv),
+		dock,
 	)
 
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
-	eng.SetRoot(root)
-	eng.SetFocus(editor)
-	eng.RenderNow()
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(root)
+	app.SetFocus(editor)
+	app.RenderNow()
 
 	if !ht.SyncBalanced() {
 		t.Fatalf("DEC 2026 synchronized output unbalanced")
@@ -100,31 +157,30 @@ func TestAltScreenFlexLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 	if strings.Contains(strings.Join(screen, "\n"), "WIDE BANNER") {
 		t.Fatalf("banner should be hidden at height=10, got:\n%s", strings.Join(screen, "\n"))
 	}
-	// FollowEnd should show the newest message (msg-19).
 	if !strings.Contains(strings.Join(screen, "\n"), "msg-19") {
 		t.Fatalf("expected newest message msg-19 visible, got:\n%s", strings.Join(screen, "\n"))
 	}
 
-	// Scroll up via mouse wheel -> RequestViewRender reuses LayoutRenderCache without re-rendering nodes!
+	// Scroll up via mouse wheel -> zero node re-renders!
 	beforeRenders := nodes[0].renders
-	eng.DispatchEvent(term.MouseEvent{
-		Type:       term.MouseWheel,
+	app.DispatchEvent(tui.MouseEvent{
+		Type:       tui.MouseWheel,
 		ScreenX:    5,
 		ScreenY:    2,
 		WheelDelta: -5,
 	})
-	eng.RenderNow()
+	app.RenderNow()
 	if nodes[0].renders != beforeRenders {
-		t.Fatalf("scroll-only render should reuse LayoutRenderCache, renders=%d want %d", nodes[0].renders, beforeRenders)
+		t.Fatalf("scroll-only render should not re-render nodes, renders=%d want %d", nodes[0].renders, beforeRenders)
 	}
 	if sv.FollowingEnd() {
 		t.Fatalf("scrolling up should disengage follow-end")
 	}
 
-	// Narrow + tall resize: banner appears, footer drops lower-priority segments cleanly, nothing exceeds width.
+	// Narrow + tall resize: banner appears, footer drops lower-priority segments cleanly.
 	ht.Resize(24, 14)
-	eng.RequestRender()
-	eng.RenderNow()
+	app.RequestRender()
+	app.RenderNow()
 	narrow := ht.ScreenLines()
 	if !strings.Contains(narrow[0], "WIDE BANNER") {
 		t.Fatalf("expected banner visible at height=14, row 0 = %q", narrow[0])
@@ -138,29 +194,27 @@ func TestAltScreenFlexLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 
 func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 	ht := term.NewHeadless(40, 12)
-	bg := widget.NewText(strings.Repeat("背景文字测试一二三四五六七八九十\n", 12), 0, 0)
+	bg := tui.Text(strings.Repeat("背景文字测试一二三四五六七八九十\n", 12))
 	mainEditor := widget.NewEditor(widget.EditorOptions{Prompt: "❭ "})
 
-	root := tui.NewVStack(
-		tui.Flex(bg, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)),
-		tui.Flex(mainEditor, tui.BasisAuto(), tui.MinSize(1)),
+	root := tui.VStack(
+		tui.Expand(bg),
+		mainEditor,
 	)
 
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
-	eng.SetRoot(root)
-	eng.SetFocus(mainEditor)
-	eng.RenderNow()
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(root)
+	app.SetFocus(mainEditor)
+	app.RenderNow()
 
-	// Hardware cursor should sit on the bottom row right after "❭ " (col 2).
 	row, col, vis := ht.Cursor()
 	if !vis || row != 11 || col != 2 {
 		t.Fatalf("main editor cursor = (row=%d, col=%d, vis=%v), want (11, 2, true)", row, col, vis)
 	}
 
-	// Show a centered overlay containing a Box-wrapped SelectList (with search cursor!).
 	var picked string
 	var handle *tui.OverlayHandle
-	list := widget.NewSelectList(widget.SelectListOptions{
+	sel := widget.NewSelect(widget.SelectOptions{
 		Searchable: true,
 		Items: []widget.SelectItem{
 			{Label: "Switch Theme", Value: "theme"},
@@ -171,17 +225,16 @@ func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 			handle.Hide()
 		},
 	})
-	modal := widget.NewBox(list, widget.BoxOptions{Title: "Commands", Border: widget.BorderRounded, PadX: 1})
-	handle = eng.ShowOverlay(modal, tui.OverlayOptions{
+	modal := tui.Box(sel, tui.BoxOptions{Title: "Commands", Border: tui.BorderRounded, PadX: 1})
+	handle = app.ShowOverlay(modal, tui.OverlayOptions{
 		Anchor:    tui.AnchorCenter,
 		Width:     tui.Percent(70),
 		MinWidth:  20,
 		MaxHeight: tui.Percent(70),
 	})
-	eng.RenderNow()
+	app.RenderNow()
 
-	// Focus must have moved into the overlay modal and its search cursor must move the hardware cursor!
-	if eng.Focused() != modal {
+	if app.Focused() != modal {
 		t.Fatalf("expected focus on modal overlay")
 	}
 	ovRow, _, ovVis := ht.Cursor()
@@ -196,56 +249,52 @@ func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 	if !strings.Contains(screen, "Commands") || !strings.Contains(screen, "Switch Theme") {
 		t.Fatalf("overlay missing from screen:\n%s", screen)
 	}
-	// Background CJK should still peek out around the centered overlay.
 	if !strings.Contains(screen, "背景") {
 		t.Fatalf("background should remain visible around centered overlay:\n%s", screen)
 	}
 
-	// Type filter "mode" + Enter -> selects "mode" and hides overlay, restoring focus to mainEditor!
 	for _, r := range "mode" {
-		eng.DispatchEvent(term.KeyEvent{Code: term.KeyRune, Rune: r})
+		app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: r})
 	}
-	eng.DispatchEvent(term.KeyEvent{Code: term.KeyEnter})
-	eng.RenderNow()
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyEnter})
+	app.RenderNow()
 
 	if picked != "mode" {
 		t.Fatalf("picked = %q, want %q", picked, "mode")
 	}
-	if eng.Focused() != mainEditor {
+	if app.Focused() != mainEditor {
 		t.Fatalf("expected focus restored to mainEditor after overlay Hide()")
 	}
 }
 
 func TestRuntimeModeSwitchAndThemeInvalidation(t *testing.T) {
 	ht := term.NewHeadless(40, 8)
-	themed := widget.NewThemedText(func(th *theme.Theme) string {
+	themed := tui.ThemedText(func(th *tui.Theme) string {
 		return th.Fg(th.Accent, "hello-"+th.Name)
-	}, 0, 0)
-	root := tui.NewContainer(themed)
+	})
+	root := tui.NewList(themed)
 
-	eng := tui.New(tui.Options{
+	app := tui.New(tui.Options{
 		Terminal: ht,
 		Mode:     tui.ModeFullscreen,
-		Theme:    theme.DefaultDark(),
+		Theme:    tui.DefaultDark(),
 	})
-	eng.SetRoot(root)
-	eng.RenderNow()
+	app.SetRoot(root)
+	app.RenderNow()
 
 	if got := ht.ScreenLines()[0]; got != "hello-dark" {
 		t.Fatalf("fullscreen dark = %q, want hello-dark", got)
 	}
 
-	// Switch theme dynamically -> cached themed text must re-render automatically.
-	eng.SetTheme(theme.DefaultLight())
-	eng.RenderNow()
+	app.SetTheme(tui.DefaultLight())
+	app.RenderNow()
 	if got := ht.ScreenLines()[0]; got != "hello-light" {
 		t.Fatalf("after SetTheme(light) = %q, want hello-light", got)
 	}
 
-	// Switch to Inline (MainScreen) mode at runtime on the exact same tree!
-	eng.SetMode(tui.ModeInline)
-	eng.RenderNow()
-	if eng.Mode() != tui.ModeInline {
+	app.SetMode(tui.ModeInline)
+	app.RenderNow()
+	if app.Mode() != tui.ModeInline {
 		t.Fatalf("expected ModeInline")
 	}
 	if got := ht.ScreenLines()[0]; got != "hello-light" {
@@ -255,65 +304,58 @@ func TestRuntimeModeSwitchAndThemeInvalidation(t *testing.T) {
 
 func TestFullscreenSelectionCopyScrollbarDragAndSearch(t *testing.T) {
 	ht := term.NewHeadless(40, 8)
-	doc := tui.NewContainer()
+	doc := tui.NewList()
 	for i := 0; i < 20; i++ {
 		if i == 3 {
-			doc.Add(widget.NewText("open internal/app/tui.go target-match", 0, 0))
+			doc.Append(tui.Text("open internal/app/tui.go target-match"))
 		} else {
-			doc.Add(widget.NewText(fmt.Sprintf("line-%02d ordinary content", i), 0, 0))
+			doc.Append(tui.Text(fmt.Sprintf("line-%02d ordinary content", i)))
 		}
 	}
-	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{
-		Follow:    tui.FollowNone,
-		Primary:   true,
-		Scrollbar: tui.ScrollbarAlways,
-	})
-	root := tui.NewVStack(
-		tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)),
-	)
+	sv := tui.Scroll(doc, tui.PrimaryScroll, tui.WithScrollbar(tui.ScrollbarAlways))
+	root := tui.VStack(tui.Expand(sv))
 
 	var copied string
-	eng := tui.New(tui.Options{
+	app := tui.New(tui.Options{
 		Terminal: ht,
-		Mode:     tui.ModeFullscreen,
 		OnCopy:   func(s string) { copied = s },
 	})
-	eng.SetRoot(root)
-	eng.RenderNow()
+	app.SetRoot(root)
+	app.RenderNow()
 
-	// 1. Double-click on "internal/app/tui.go" (row 3, col 10) selects whole path word and auto-copies!
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 10, ScreenY: 3})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 10, ScreenY: 3})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 10, ScreenY: 3})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 10, ScreenY: 3})
-	eng.RenderNow()
+	// 1. Double-click on "internal/app/tui.go" (row 3, col 10) selects whole path word and auto-copies.
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 10, ScreenY: 3})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseRelease, Button: tui.MouseLeft, ScreenX: 10, ScreenY: 3})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 10, ScreenY: 3})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseRelease, Button: tui.MouseLeft, ScreenX: 10, ScreenY: 3})
+	app.RenderNow()
 	if copied != "internal/app/tui.go" {
 		t.Fatalf("double-click copied = %q, want %q", copied, "internal/app/tui.go")
 	}
 
 	// Esc clears selection.
-	eng.DispatchEvent(term.KeyEvent{Code: term.KeyEscape})
-	eng.RenderNow()
-	if eng.Selection() != "" {
-		t.Fatalf("expected Esc to clear selection, got %q", eng.Selection())
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyEscape})
+	app.RenderNow()
+	if app.Selection() != "" {
+		t.Fatalf("expected Esc to clear selection, got %q", app.Selection())
 	}
 
 	// 2. Scrollbar drag on column 39 from top to bottom scrolls toward end.
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 39, ScreenY: 0})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseDrag, Button: term.MouseLeft, ScreenX: 39, ScreenY: 7})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 39, ScreenY: 7})
-	eng.RenderNow()
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 39, ScreenY: 0})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseDrag, Button: tui.MouseLeft, ScreenX: 39, ScreenY: 7})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseRelease, Button: tui.MouseLeft, ScreenX: 39, ScreenY: 7})
+	app.RenderNow()
 	if sv.ScrollTop() == 0 {
 		t.Fatalf("expected scrollbar drag to move scrollTop > 0")
 	}
 
 	// 3. In-page search jumps back up to row 3 ("target-match") and displays search bar.
-	eng.StartSearch()
+	app.StartSearch()
 	for _, r := range "target-match" {
-		eng.DispatchEvent(term.KeyEvent{Code: term.KeyRune, Rune: r})
+		app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: r})
 	}
-	eng.RenderNow()
-	if !eng.SearchActive() {
+	app.RenderNow()
+	if !app.SearchActive() {
 		t.Fatalf("expected SearchActive() == true")
 	}
 	if sv.ScrollTop() > 3 {
@@ -323,81 +365,72 @@ func TestFullscreenSelectionCopyScrollbarDragAndSearch(t *testing.T) {
 	if !strings.Contains(screen, "1/1") || !strings.Contains(screen, "target-match") {
 		t.Fatalf("expected search bar '1/1' and matched line on screen:\n%s", screen)
 	}
-	eng.DispatchEvent(term.KeyEvent{Code: term.KeyEscape})
-	if eng.SearchActive() {
+	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyEscape})
+	if app.SearchActive() {
 		t.Fatalf("expected Esc to close search")
 	}
 }
 
 func TestOSC8ClickPromptJumpAndSelectionEdgeScroll(t *testing.T) {
 	ht := term.NewHeadless(40, 6)
-	doc := tui.NewContainer()
+	doc := tui.NewList()
 	for i := 0; i < 18; i++ {
 		switch i {
 		case 0:
-			doc.Add(widget.NewText(ansi.PromptStartMarker+"❯ first prompt", 0, 0))
+			doc.Append(tui.Text(ansi.PromptStartMarker + "❯ first prompt"))
 		case 2:
-			doc.Add(widget.NewText("visit "+ansi.Hyperlink("example", "https://example.org")+" now", 0, 0))
+			doc.Append(tui.Text("visit " + ansi.Hyperlink("example", "https://example.org") + " now"))
 		case 10:
-			doc.Add(widget.NewText(ansi.PromptStartMarker+"❯ second prompt", 0, 0))
+			doc.Append(tui.Text(ansi.PromptStartMarker + "❯ second prompt"))
 		default:
-			doc.Add(widget.NewText(fmt.Sprintf("body row %02d", i), 0, 0))
+			doc.Append(tui.Text(fmt.Sprintf("body row %02d", i)))
 		}
 	}
-	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{
-		Follow:    tui.FollowNone,
-		Primary:   true,
-		Scrollbar: tui.ScrollbarHidden,
-	})
-	root := tui.NewVStack(tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)))
+	sv := tui.Scroll(doc, tui.PrimaryScroll, tui.WithScrollbar(tui.ScrollbarHidden))
+	root := tui.VStack(tui.Expand(sv))
 
 	var openedURL string
-	eng := tui.New(tui.Options{
+	app := tui.New(tui.Options{
 		Terminal:  ht,
-		Mode:      tui.ModeFullscreen,
 		OnOpenURL: func(u string) { openedURL = u },
 	})
-	eng.SetRoot(root)
-	eng.RenderNow()
+	app.SetRoot(root)
+	app.RenderNow()
 
-	// 1. Clicking on "example" (row 2, col 7) opens the OSC 8 hyperlink.
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 7, ScreenY: 2})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 7, ScreenY: 2})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 7, ScreenY: 2})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseRelease, Button: tui.MouseLeft, ScreenX: 7, ScreenY: 2})
 	if openedURL != "https://example.org" {
 		t.Fatalf("openedURL = %q, want https://example.org", openedURL)
 	}
 
-	// 2. JumpNextPrompt jumps to row 10, JumpPrevPrompt jumps back to row 0.
-	if !eng.JumpNextPrompt() || sv.ScrollTop() != 10 {
+	if !app.JumpNextPrompt() || sv.ScrollTop() != 10 {
 		t.Fatalf("JumpNextPrompt scrollTop = %d, want 10", sv.ScrollTop())
 	}
-	if !eng.JumpPrevPrompt() || sv.ScrollTop() != 0 {
+	if !app.JumpPrevPrompt() || sv.ScrollTop() != 0 {
 		t.Fatalf("JumpPrevPrompt scrollTop = %d, want 0", sv.ScrollTop())
 	}
 
-	// 3. Selection drag past bottom edge auto-scrolls the viewport.
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 0, ScreenY: 1})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseDrag, Button: term.MouseLeft, ScreenX: 5, ScreenY: 7})
-	eng.DispatchEvent(term.MouseEvent{Type: term.MouseRelease, Button: term.MouseLeft, ScreenX: 5, ScreenY: 7})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 0, ScreenY: 1})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseDrag, Button: tui.MouseLeft, ScreenX: 5, ScreenY: 7})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MouseRelease, Button: tui.MouseLeft, ScreenX: 5, ScreenY: 7})
 	if sv.ScrollTop() == 0 {
 		t.Fatalf("expected selection edge drag to auto-scroll ScrollView")
 	}
-	if eng.Selection() == "" {
+	if app.Selection() == "" {
 		t.Fatalf("expected non-empty selection after edge drag")
 	}
 }
 
 func TestInlineTrailingShrinkLeavesNoGhostRows(t *testing.T) {
 	ht := term.NewHeadless(40, 10)
-	txt := widget.NewText("line-0\nline-1\nline-2\nline-3\nline-4", 0, 0)
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeInline})
-	eng.SetRoot(txt)
-	eng.RenderNow()
+	txt := tui.Text("line-0\nline-1\nline-2\nline-3\nline-4")
+	app := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeInline})
+	app.SetRoot(txt)
+	app.RenderNow()
 
-	// Shrink from 5 lines to 2 lines (trailing lines 2..4 deleted, lines 0..1 unchanged).
-	txt.SetText("line-0\nline-1")
-	eng.RequestRender()
-	eng.RenderNow()
+	txt.Set("line-0\nline-1")
+	app.RequestRender()
+	app.RenderNow()
 
 	screen := ht.ScreenLines()
 	if screen[0] != "line-0" || screen[1] != "line-1" {
@@ -412,19 +445,19 @@ func TestInlineTrailingShrinkLeavesNoGhostRows(t *testing.T) {
 
 func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
 	ht := term.NewHeadless(160, 30)
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
-	eng.SetRoot(widget.NewText("background transcript line", 0, 0))
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(tui.Text("background transcript line"))
 
 	dismissed := false
-	modal := widget.NewBox(widget.NewText("Modal", 0, 0), widget.BoxOptions{Border: widget.BorderRounded})
-	handle := eng.ShowOverlay(modal, tui.OverlayOptions{
+	modal := tui.Box(tui.Text("Modal"), tui.BoxOptions{Border: tui.BorderRounded})
+	handle := app.ShowOverlay(modal, tui.OverlayOptions{
 		Anchor:          tui.AnchorCenter,
 		Width:           tui.Percent(80),
 		MaxWidth:        72,
 		BackdropDim:     true,
 		OnBackdropClick: func() { dismissed = true },
 	})
-	eng.RenderNow()
+	app.RenderNow()
 
 	bounds, ok := handle.Bounds()
 	if !ok || bounds.Width != 72 {
@@ -434,8 +467,7 @@ func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
 		t.Fatalf("expected BackdropDim to emit SGR dim on underlying rows")
 	}
 
-	// Left click outside the centered modal invokes OnBackdropClick.
-	eng.DispatchEvent(term.MouseEvent{Type: term.MousePress, Button: term.MouseLeft, ScreenX: 1, ScreenY: 1})
+	app.DispatchEvent(tui.MouseEvent{Type: tui.MousePress, Button: tui.MouseLeft, ScreenX: 1, ScreenY: 1})
 	if !dismissed {
 		t.Fatalf("expected OnBackdropClick on left click outside overlay")
 	}
@@ -443,17 +475,16 @@ func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
 
 func TestEditorNormalizesStandaloneCRPasteAndWindowsVisibleLines(t *testing.T) {
 	ht := term.NewHeadless(140, 12)
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
+	app := tui.New(tui.Options{Terminal: ht})
 	ed := widget.NewEditor(widget.EditorOptions{
 		Prompt:          "❭ ",
 		MaxVisibleLines: 3,
 	})
-	eng.SetRoot(ed)
-	eng.SetFocus(ed)
+	app.SetRoot(ed)
+	app.SetFocus(ed)
 
-	// Simulate a macOS terminal bracketed paste containing standalone CR (\r) + CJK.
-	eng.DispatchEvent(term.PasteEvent{Text: "请调用 AskUserQuestion 工具向我提 2 个问题\r  题为多选（multiSelect: true）"})
-	eng.RenderNow()
+	app.DispatchEvent(tui.PasteEvent{Text: "请调用 AskUserQuestion 工具向我提 2 个问题\r  题为多选（multiSelect: true）"})
+	app.RenderNow()
 
 	if got := ed.Text(); strings.ContainsRune(got, '\r') {
 		t.Fatalf("editor retained literal CR in text: %q", got)
@@ -463,28 +494,24 @@ func TestEditorNormalizesStandaloneCRPasteAndWindowsVisibleLines(t *testing.T) {
 		t.Fatalf("CR paste overwrote line start on screen:\n%s", screen)
 	}
 
-	// Pasting more lines than MaxVisibleLines must window around the cursor line.
 	ed.SetText("line-1\rline-2\rline-3\rline-4\rline-5")
-	eng.RequestRender()
-	eng.RenderNow()
+	app.RequestRender()
+	app.RenderNow()
 	windowed := strings.Join(ht.ScreenLines(), "\n")
 	if !strings.Contains(windowed, "line-5") || strings.Contains(windowed, "line-1") {
 		t.Fatalf("expected MaxVisibleLines=3 to window onto active tail line-5:\n%s", windowed)
 	}
 }
 
-type crLeakComponent struct{}
-
-func (crLeakComponent) Render(_ tui.RenderContext, width int) tui.Lines {
-	return tui.Lines{Rows: []string{"prefix-kept\rOVERWRITE"}, Width: width}
-}
-
 func TestRenderersStripStrayCarriageReturnFromLines(t *testing.T) {
+	leaker := tui.Func(func(_ tui.RenderContext, _ int) []string {
+		return []string{"prefix-kept\rOVERWRITE"}
+	})
 	for _, mode := range []tui.Mode{tui.ModeFullscreen, tui.ModeInline} {
 		ht := term.NewHeadless(60, 6)
-		eng := tui.New(tui.Options{Terminal: ht, Mode: mode})
-		eng.SetRoot(crLeakComponent{})
-		eng.RenderNow()
+		app := tui.New(tui.Options{Terminal: ht, Mode: mode})
+		app.SetRoot(leaker)
+		app.RenderNow()
 		if !strings.Contains(ht.ScreenLines()[0], "prefix-keptOVERWRITE") {
 			t.Fatalf("mode %v failed to strip stray CR from rendered line: %q", mode, ht.ScreenLines()[0])
 		}

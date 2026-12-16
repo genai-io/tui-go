@@ -28,8 +28,8 @@ type Length struct {
 	Set       bool
 }
 
-// Fixed returns an absolute column/row Length.
-func Fixed(n int) Length { return Length{Value: max(0, n), Set: true} }
+// Cells returns an absolute column/row Length.
+func Cells(n int) Length { return Length{Value: max(0, n), Set: true} }
 
 // Percent returns a percentage Length (0..100).
 func Percent(p int) Length { return Length{Value: clampInt(p, 0, 100), IsPercent: true, Set: true} }
@@ -70,31 +70,31 @@ type OverlayOptions struct {
 	OnBackdropClick func() // optional callback when left-clicking outside the overlay
 }
 
-// OverlayHandle controls a live overlay on the Engine's overlay stack.
+// OverlayHandle controls a live overlay on the App's overlay stack.
 type OverlayHandle struct {
-	engine *Engine
-	entry  *overlayEntry
+	app   *App
+	entry *overlayEntry
 }
 
 // Hide permanently removes the overlay and restores focus if it owned focus.
 func (h *OverlayHandle) Hide() {
-	if h == nil || h.engine == nil || h.entry == nil {
+	if h == nil || h.app == nil || h.entry == nil {
 		return
 	}
-	h.engine.removeOverlay(h.entry)
+	h.app.removeOverlay(h.entry)
 }
 
 // SetHidden temporarily hides or shows the overlay without removing it.
 func (h *OverlayHandle) SetHidden(hidden bool) {
-	if h == nil || h.engine == nil || h.entry == nil {
+	if h == nil || h.app == nil || h.entry == nil {
 		return
 	}
 	if h.entry.hidden == hidden {
 		return
 	}
 	h.entry.hidden = hidden
-	h.engine.reconcileOverlayFocus()
-	h.engine.RequestRender()
+	h.app.reconcileOverlayFocus()
+	h.app.RequestRender()
 }
 
 // Hidden reports whether the overlay is currently temporarily hidden.
@@ -104,10 +104,10 @@ func (h *OverlayHandle) Hidden() bool {
 
 // Focus brings this overlay to the visual front and gives it keyboard focus.
 func (h *OverlayHandle) Focus() {
-	if h == nil || h.engine == nil || h.entry == nil {
+	if h == nil || h.app == nil || h.entry == nil {
 		return
 	}
-	h.engine.focusOverlay(h.entry)
+	h.app.focusOverlay(h.entry)
 }
 
 // Bounds returns the overlay's last rendered screen rectangle, if visible.
@@ -154,7 +154,6 @@ func resolveOverlayGeometry(entry *overlayEntry, ctx RenderContext, termW, termH
 	availW := max(1, termW-m.Left-m.Right)
 	availH := max(1, termH-m.Top-m.Bottom)
 
-	// Resolve target width.
 	w := min(80, availW)
 	if entry.opts.Width.Set {
 		w = entry.opts.Width.resolve(termW)
@@ -165,13 +164,10 @@ func resolveOverlayGeometry(entry *overlayEntry, ctx RenderContext, termW, termH
 	if entry.opts.MaxWidth > 0 && w > entry.opts.MaxWidth {
 		w = entry.opts.MaxWidth
 	}
-	// Never exceed available terminal width — guarantees narrow terminals never wrap-corrupt.
 	w = clampInt(w, 1, availW)
 
-	// Render overlay at resolved width.
-	lines := entry.comp.Render(ctx, w).Rows
+	lines := entry.comp.Render(ctx, w)
 
-	// Apply MaxHeight and viewport clamp.
 	maxH := availH
 	if entry.opts.MaxHeight.Set {
 		if mh := entry.opts.MaxHeight.resolve(termH); mh > 0 && mh < maxH {
@@ -183,7 +179,6 @@ func resolveOverlayGeometry(entry *overlayEntry, ctx RenderContext, termW, termH
 		lines = lines[:h]
 	}
 
-	// Anchor positioning.
 	var row, col int
 	switch entry.opts.Anchor {
 	case AnchorTopLeft:
@@ -226,7 +221,6 @@ func compositeOverlays(lines []string, overlays []*overlayEntry, ctx RenderConte
 		return lines, nil
 	}
 
-	// Copy & sort by focusOrder ascending so higher focusOrder paints on top.
 	ordered := slices.Clone(overlays)
 	slices.SortStableFunc(ordered, func(a, b *overlayEntry) int {
 		if a.focusOrder < b.focusOrder {
@@ -249,7 +243,6 @@ func compositeOverlays(lines []string, overlays []*overlayEntry, ctx RenderConte
 	}
 
 	out := slices.Clone(lines)
-	// Ensure enough rows for overlays anchored within the viewport.
 	if len(out) < termH {
 		needed := 0
 		for _, ol := range rendered {

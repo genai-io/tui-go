@@ -7,61 +7,61 @@ import (
 	"github.com/genai-io/tui-go"
 	"github.com/genai-io/tui-go/ansi"
 	"github.com/genai-io/tui-go/term"
-	"github.com/genai-io/tui-go/theme"
 	"github.com/genai-io/tui-go/widget"
 )
 
-func BenchmarkFullscreenStreaming5000Lines(b *testing.B) {
+func benchmarkStreamingLines(b *testing.B, count int) {
 	ht := term.NewHeadless(120, 40)
-	doc := tui.NewContainer()
-	for i := 0; i < 4999; i++ {
-		doc.Add(widget.NewText(fmt.Sprintf("line %04d: steady historical transcript row with code and text", i), 0, 0))
+	doc := tui.NewList()
+	for i := 0; i < count-1; i++ {
+		doc.Append(tui.Text(fmt.Sprintf("line %05d: steady historical transcript row with code and text", i)))
 	}
-	live := widget.NewText("streaming: ", 0, 0)
-	doc.Add(live)
+	live := tui.Text("streaming: ")
+	doc.Append(live)
 
-	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{Follow: tui.FollowEnd, Primary: true, Scrollbar: tui.ScrollbarAuto})
+	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
 	editor := widget.NewEditor(widget.EditorOptions{Placeholder: "Ask…"})
-	root := tui.NewVStack(
-		tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)),
-		tui.Flex(editor, tui.BasisAuto(), tui.MinSize(1)),
-	)
+	root := tui.VStack(tui.Expand(sv), editor)
 
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
-	eng.SetRoot(root)
-	eng.SetFocus(editor)
-	eng.RenderNow()
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(root)
+	app.SetFocus(editor)
+	app.RenderNow()
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		live.SetText(fmt.Sprintf("streaming token #%d into final line", i))
-		eng.RequestRender()
-		eng.RenderNow()
+		live.Set(fmt.Sprintf("streaming token #%d into final line", i))
+		app.RenderNow()
 	}
 }
 
-func BenchmarkFullscreenScroll5000Lines(b *testing.B) {
+func benchmarkScrollLines(b *testing.B, count int) {
 	ht := term.NewHeadless(120, 40)
-	doc := tui.NewContainer()
-	for i := 0; i < 5000; i++ {
-		doc.Add(widget.NewText(fmt.Sprintf("line %04d: steady historical transcript row", i), 0, 0))
+	doc := tui.NewList()
+	for i := 0; i < count; i++ {
+		doc.Append(tui.Text(fmt.Sprintf("line %05d: steady historical transcript row", i)))
 	}
-	sv := tui.NewScrollView(doc, tui.ScrollViewOptions{Follow: tui.FollowEnd, Primary: true, Scrollbar: tui.ScrollbarAuto})
-	root := tui.NewVStack(tui.Flex(sv, tui.Basis(0), tui.Grow(1), tui.Shrink(1), tui.MinSize(1)))
+	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
+	root := tui.VStack(tui.Expand(sv))
 
-	eng := tui.New(tui.Options{Terminal: ht, Mode: tui.ModeFullscreen})
-	eng.SetRoot(root)
-	eng.RenderNow()
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(root)
+	app.RenderNow()
 
+	maxTop := max(1, count-100)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		sv.ScrollTo((i * 3) % 4900)
-		eng.RequestRepaint()
-		eng.RenderNow()
+		sv.ScrollTo((i * 3) % maxTop)
+		app.RenderNow()
 	}
 }
+
+func BenchmarkFullscreenStreaming5000Lines(b *testing.B)  { benchmarkStreamingLines(b, 5000) }
+func BenchmarkFullscreenStreaming50000Lines(b *testing.B) { benchmarkStreamingLines(b, 50000) }
+func BenchmarkFullscreenScroll5000Lines(b *testing.B)     { benchmarkScrollLines(b, 5000) }
+func BenchmarkFullscreenScroll50000Lines(b *testing.B)    { benchmarkScrollLines(b, 50000) }
 
 func BenchmarkOverlayCompositeCJK(b *testing.B) {
 	base := "这是一段包含中英文混合的终端底层背景文本 line 1234567890 abcdefghij"
@@ -87,7 +87,7 @@ func BenchmarkMarkdownStreamingAppend(b *testing.B) {
 		seed += fmt.Sprintf("## Section %d\n\nParagraph with **bold** and `code` in section %d.\n\n", i, i)
 	}
 	md.SetText(seed)
-	ctx := tui.RenderContext{Theme: theme.DefaultDark(), Viewport: term.Size{Width: 100, Height: 40}}
+	ctx := tui.RenderContext{Theme: tui.DefaultDark(), Viewport: tui.Size{Width: 100, Height: 40}}
 	md.Render(ctx, 100)
 
 	b.ReportAllocs()

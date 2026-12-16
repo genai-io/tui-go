@@ -30,11 +30,11 @@ func TestMarkdownBlocksTablesLinksAndStreamingCache(t *testing.T) {
 	}, "\n"))
 
 	ctx := tui.RenderContext{Theme: theme.DefaultDark(), Viewport: term.Size{Width: 36, Height: 30}}
-	lines := md.Render(ctx, 36)
-	joined := strings.Join(lines.Rows, "\n")
+	rows := md.Render(ctx, 36)
+	joined := strings.Join(rows, "\n")
 
 	// Table and every line must fit strictly inside 36 columns!
-	for i, l := range lines.Rows {
+	for i, l := range rows {
 		if w := ansi.Width(l); w > 36 {
 			t.Fatalf("line %d exceeded width 36 (w=%d): %q", i, w, ansi.Strip(l))
 		}
@@ -42,7 +42,7 @@ func TestMarkdownBlocksTablesLinksAndStreamingCache(t *testing.T) {
 
 	// OSC 8 hyperlink must be embedded and queryable via ansi.LinkAt.
 	foundLink := false
-	for _, l := range lines.Rows {
+	for _, l := range rows {
 		if strings.Contains(ansi.Strip(l), "docs") {
 			col := strings.Index(ansi.Strip(l), "docs")
 			if url := ansi.LinkAt(l, col); url == "https://example.com" {
@@ -57,8 +57,8 @@ func TestMarkdownBlocksTablesLinksAndStreamingCache(t *testing.T) {
 	// Streaming Append only re-renders the trailing block; previous blocks stay cached.
 	prevEntries := len(md.blockCache)
 	md.Append("\n\nTrailing paragraph")
-	lines2 := md.Render(ctx, 36)
-	if !strings.Contains(strings.Join(lines2.Rows, "\n"), "Trailing paragraph") {
+	rows2 := md.Render(ctx, 36)
+	if !strings.Contains(strings.Join(rows2, "\n"), "Trailing paragraph") {
 		t.Fatalf("appended paragraph missing")
 	}
 	if len(md.blockCache) <= prevEntries {
@@ -81,7 +81,7 @@ func TestMarkdownLineBreakTags(t *testing.T) {
 		"first<br>second and `a<br>b`",
 	}, "\n"))
 	ctx := tui.RenderContext{Theme: theme.DefaultDark(), Viewport: term.Size{Width: 60, Height: 30}}
-	rows := md.Render(ctx, 60).Rows
+	rows := md.Render(ctx, 60)
 	plain := make([]string, len(rows))
 	for i, r := range rows {
 		plain[i] = ansi.Strip(r)

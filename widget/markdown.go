@@ -30,7 +30,7 @@ type mdBlockCacheKey struct {
 // Each top-level block is cached independently by (content, width, theme.Version),
 // so streaming updates via Append or SetText only re-render the trailing block.
 type Markdown struct {
-	tui.Cache
+	tui.Node
 	source      string
 	highlighter CodeHighlighter
 	padX        int
@@ -53,7 +53,7 @@ func (m *Markdown) SetText(text string) {
 		return
 	}
 	m.source = text
-	m.Invalidate()
+	m.Changed()
 }
 
 // Append adds a streaming delta to the Markdown document.
@@ -62,11 +62,11 @@ func (m *Markdown) Append(delta string) {
 		return
 	}
 	m.source += delta
-	m.Invalidate()
+	m.Changed()
 }
 
-func (m *Markdown) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return m.Cache.Render(ctx, width, func(w int) []string {
+func (m *Markdown) Render(ctx tui.RenderContext, width int) []string {
+	return m.Cache(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		innerW := max(1, w-2*m.padX)
 		pad := strings.Repeat(" ", m.padX)

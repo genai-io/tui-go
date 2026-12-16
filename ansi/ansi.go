@@ -65,14 +65,68 @@ func StripMarkers(s string) string {
 	return s
 }
 
+// fastASCIIWidth computes the visible width of strings containing printable
+// ASCII (0x20..0x7e) and 1-cell Box Drawing glyphs (U+2500..U+257F: ─│┃╭╮╰╯ etc.)
+// interleaved with CSI (\x1b[...final), OSC (\x1b]...\x07 or ST), and APC
+// (\x1b_...\x07 or ST) sequences. Returns (w, true) on hit, or (0, false) if any
+// other multi-byte UTF-8 or unrecognized control sequence is encountered.
+func fastASCIIWidth(s string) (int, bool) {
+	w := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c <= 0x7e {
+			w++
+			i++
+			continue
+		}
+		if c == 0xe2 && i+2 < len(s) && (s[i+1] == 0x94 || s[i+1] == 0x95) && (s[i+2]&0xc0) == 0x80 {
+			w++
+			i += 3
+			continue
+		}
+		if c == 0x1b && i+1 < len(s) {
+			next := s[i+1]
+			switch next {
+			case '[': // CSI
+				j := i + 2
+				for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+					j++
+				}
+				if j >= len(s) {
+					return 0, false
+				}
+				i = j + 1
+				continue
+			case ']', '_': // OSC or APC
+				j := i + 2
+				for j < len(s) {
+					if s[j] == 0x07 {
+						i = j + 1
+						goto nextByte
+					}
+					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+						i = j + 2
+						goto nextByte
+					}
+					j++
+				}
+				return 0, false
+			}
+		}
+		return 0, false
+	nextByte:
+	}
+	return w, true
+}
+
 // Width returns the terminal cell width of s, ignoring ANSI sequences
 // and internal cursor markers.
 func Width(s string) int {
 	if s == "" {
 		return 0
 	}
-	if isPlainASCII(s) {
-		return len(s)
+	if w, ok := fastASCIIWidth(s); ok {
+		return w
 	}
 	return xansi.StringWidth(StripMarkers(s))
 }
@@ -231,6 +285,9 @@ func Wrap(s string, width int) []string {
 	if s == "" {
 		return []string{""}
 	}
+	if w, ok := fastASCIIWidth(s); ok && w <= width {
+		return []string{s}
+	}
 	wrapped := xansi.Wrap(s, width, "")
 	lines := strings.Split(wrapped, "\n")
 	for i, line := range lines {
@@ -248,6 +305,19 @@ func Wrap(s string, width int) []string {
 	return out
 }
 
+const spaces256 = "                                                                                                                                                                                                                                                                "
+
+// Spaces returns a string of n ASCII spaces with zero allocations for n <= 256.
+func Spaces(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n <= len(spaces256) {
+		return spaces256[:n]
+	}
+	return strings.Repeat(" ", n)
+}
+
 // PadRight pads s with spaces on the right so its visible width equals width.
 // If s is already wider than width, it is truncated to width.
 func PadRight(s string, width int) string {
@@ -260,7 +330,7 @@ func PadRight(s string, width int) string {
 		w = Width(s)
 	}
 	if w < width {
-		return s + strings.Repeat(" ", width-w)
+		return s + Spaces(width-w)
 	}
 	return s
 }

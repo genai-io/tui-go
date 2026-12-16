@@ -1,3 +1,5 @@
+// Package widget provides interactive, high-value Agent CLI components built on
+// top of package tui: Editor, Markdown, Select, StatusBar, Spinner, and Image.
 package widget
 
 import (
@@ -9,7 +11,7 @@ var defaultSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 
 // Spinner renders an animated single-line activity indicator.
 type Spinner struct {
-	tui.Cache
+	tui.Node
 	frames []string
 	index  int
 	label  string
@@ -27,16 +29,16 @@ func (s *Spinner) SetLabel(label string) {
 		return
 	}
 	s.label = label
-	s.Invalidate()
+	s.Changed()
 }
 
 func (s *Spinner) Tick() {
 	s.index = (s.index + 1) % len(s.frames)
-	s.Invalidate()
+	s.Changed()
 }
 
-func (s *Spinner) Render(ctx tui.RenderContext, width int) tui.Lines {
-	return s.Cache.Render(ctx, width, func(w int) []string {
+func (s *Spinner) Render(ctx tui.RenderContext, width int) []string {
+	return s.Cache(ctx, width, func(w int) []string {
 		th := ctx.ThemeOrDefault()
 		glyph := th.Fg(th.Accent, s.frames[s.index])
 		if s.label == "" {

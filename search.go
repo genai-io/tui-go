@@ -35,7 +35,7 @@ func (s *searchState) close() {
 	s.current = 0
 }
 
-func (s *searchState) handleKey(k term.KeyEvent, docLines []string, sv *ScrollView) (handled bool, needRender bool) {
+func (s *searchState) handleKey(k term.KeyEvent, doc docView, sv *ScrollView) (handled bool, needRender bool) {
 	if !s.active {
 		return false, false
 	}
@@ -56,27 +56,29 @@ func (s *searchState) handleKey(k term.KeyEvent, docLines []string, sv *ScrollVi
 	case term.KeyBackspace:
 		if len(s.query) > 0 {
 			s.query = s.query[:len(s.query)-1]
-			s.rebuild(docLines, sv)
+			s.rebuild(doc, sv)
 		}
 		return true, true
 	case term.KeyRune:
 		if !k.Mod.Has(term.ModCtrl) && !k.Mod.Has(term.ModAlt) {
 			s.query = append(s.query, k.Rune)
-			s.rebuild(docLines, sv)
+			s.rebuild(doc, sv)
 			return true, true
 		}
 	}
 	return true, false
 }
 
-func (s *searchState) rebuild(docLines []string, sv *ScrollView) {
+func (s *searchState) rebuild(doc docView, sv *ScrollView) {
 	s.matches = nil
 	s.current = 0
 	q := strings.ToLower(string(s.query))
 	if q == "" {
 		return
 	}
-	for row, raw := range docLines {
+	n := doc.Len()
+	for row := 0; row < n; row++ {
+		raw := doc.Row(row)
 		plain := ansi.Strip(raw)
 		lower := strings.ToLower(plain)
 		if !strings.Contains(lower, q) {
@@ -90,7 +92,6 @@ func (s *searchState) rebuild(docLines []string, sv *ScrollView) {
 			}
 			byteStart := offset + idx
 			byteEnd := byteStart + len(q)
-			// Guard against rare Unicode case-folding length mismatches.
 			if byteEnd > len(plain) {
 				break
 			}
@@ -119,8 +120,6 @@ func (s *searchState) scrollToCurrent(sv *ScrollView) {
 	}
 }
 
-// applySearchHighlights highlights all visible search matches and composites a
-// compact floating search bar at the top-right corner of the viewport.
 func applySearchHighlights(screen []string, frame *LayoutFrame, search *searchState, th *theme.Theme) []string {
 	if search == nil || !search.active || frame == nil {
 		return screen
@@ -148,16 +147,15 @@ func applySearchHighlights(screen []string, frame *LayoutFrame, search *searchSt
 				if hi <= lo {
 					continue
 				}
-				style := "\x1b[4m" // underline for ordinary matches
+				style := "\x1b[4m"
 				if idx == search.current {
-					style = "\x1b[1;7m" // bold reverse for active match
+					style = "\x1b[1;7m"
 				}
 				out[viewRow] = ansi.Highlight(out[viewRow], lo, hi, style)
 			}
 		}
 	}
 
-	// Composite a compact floating search bar at top-right (row 0).
 	if len(out) > 0 && frame.Width >= 12 {
 		count := "0/0"
 		if len(search.matches) > 0 {

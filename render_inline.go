@@ -82,7 +82,7 @@ func (r *inlineRenderer) render(
 	h := max(1, size.Height)
 	ctx.Viewport = term.Size{Width: w, Height: h}
 
-	rawLines := root.Render(ctx, w).Rows
+	rawLines := root.Render(ctx, w)
 
 	// Rows above the bottom viewport only depend on their own component line.
 	pureRows := max(0, len(rawLines)-h)

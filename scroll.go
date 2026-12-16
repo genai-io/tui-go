@@ -2,19 +2,55 @@ package tui
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/genai-io/tui-go/ansi"
 	"github.com/genai-io/tui-go/theme"
 )
 
-// ScrollFollow controls ScrollView's auto-scroll behavior as content grows.
-type ScrollFollow uint8
+// docView provides uniform random-access and range-slicing over either a
+// virtualized rowSource (List) or a plain []string without flattening.
+type docView struct {
+	source rowSource
+	ctx    RenderContext
+	width  int
+	lines  []string
+}
 
-const (
-	FollowNone ScrollFollow = iota
-	FollowEnd
-)
+func (d docView) Len() int {
+	if d.source != nil {
+		return d.source.RowCount(d.ctx, d.width)
+	}
+	return len(d.lines)
+}
+
+func (d docView) Row(i int) string {
+	if d.source != nil {
+		return d.source.RowAt(d.ctx, d.width, i)
+	}
+	if i < 0 || i >= len(d.lines) {
+		return ""
+	}
+	return d.lines[i]
+}
+
+func (d docView) Slice(start, end int, dst []string) []string {
+	if d.source != nil {
+		return d.source.SliceRows(d.ctx, d.width, start, end, dst)
+	}
+	dst = dst[:0]
+	if start < 0 {
+		start = 0
+	}
+	if end > len(d.lines) {
+		end = len(d.lines)
+	}
+	if start >= end {
+		return dst
+	}
+	return append(dst, d.lines[start:end]...)
+}
 
 // ScrollbarMode controls scrollbar visibility on a ScrollView.
 type ScrollbarMode uint8
@@ -25,11 +61,27 @@ const (
 	ScrollbarHidden
 )
 
-// ScrollViewOptions configures a ScrollView.
-type ScrollViewOptions struct {
-	Follow    ScrollFollow
-	Primary   bool
-	Scrollbar ScrollbarMode
+// ScrollOption configures a ScrollView created with Scroll().
+type ScrollOption func(*ScrollView)
+
+// FollowEnd keeps the ScrollView pinned to the bottom as content grows,
+// releasing automatically when the user scrolls upward.
+var FollowEnd ScrollOption = func(s *ScrollView) {
+	s.follow = true
+	s.followingEnd = true
+}
+
+// PrimaryScroll marks this ScrollView as the primary document for page-up/down,
+// selection, search, and prompt-jumping when multiple ScrollViews exist.
+var PrimaryScroll ScrollOption = func(s *ScrollView) {
+	s.primary = true
+}
+
+// WithScrollbar configures scrollbar visibility on a ScrollView.
+func WithScrollbar(mode ScrollbarMode) ScrollOption {
+	return func(s *ScrollView) {
+		s.scrollbar = mode
+	}
 }
 
 // ScrollbarGeometry describes a rendered scrollbar's screen geometry so both
@@ -44,10 +96,11 @@ type ScrollbarGeometry struct {
 }
 
 // ScrollView hosts a vertically scrollable child component within a bounded
-// viewport, supporting follow-end mode and an interactive right-edge scrollbar.
+// viewport, supporting follow-end mode, O(viewport) virtualized List rendering,
+// and an interactive right-edge scrollbar.
 type ScrollView struct {
 	child          Component
-	follow         ScrollFollow
+	follow         bool
 	primary        bool
 	scrollbar      ScrollbarMode
 	scrollTop      int
@@ -56,15 +109,15 @@ type ScrollView struct {
 	followingEnd   bool
 }
 
-// NewScrollView wraps child in a ScrollView.
-func NewScrollView(child Component, opts ScrollViewOptions) *ScrollView {
-	return &ScrollView{
-		child:        child,
-		follow:       opts.Follow,
-		primary:      opts.Primary,
-		scrollbar:    opts.Scrollbar,
-		followingEnd: opts.Follow == FollowEnd,
+// Scroll wraps child in a ScrollView configured with optional ScrollOptions.
+func Scroll(child Component, opts ...ScrollOption) *ScrollView {
+	s := &ScrollView{child: child}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
 	}
+	return s
 }
 
 func (s *ScrollView) Child() Component      { return s.child }
@@ -110,7 +163,7 @@ func (s *ScrollView) ScrollTo(top int) {
 	maxTop := s.MaxScrollTop()
 	clamped := clampInt(top, 0, maxTop)
 	s.scrollTop = clamped
-	if s.follow == FollowEnd {
+	if s.follow {
 		s.followingEnd = clamped >= maxTop
 	}
 }
@@ -130,7 +183,7 @@ func (s *ScrollView) ScrollToStart() {
 
 func (s *ScrollView) ScrollToEnd() {
 	s.scrollTop = s.MaxScrollTop()
-	if s.follow == FollowEnd {
+	if s.follow {
 		s.followingEnd = true
 	}
 }
@@ -139,18 +192,18 @@ func (s *ScrollView) updateGeometry(contentHeight, viewportHeight int) {
 	s.contentHeight = max(0, contentHeight)
 	s.viewportHeight = max(0, viewportHeight)
 	maxTop := s.MaxScrollTop()
-	if s.follow == FollowEnd && s.followingEnd {
+	if s.follow && s.followingEnd {
 		s.scrollTop = maxTop
 	} else {
 		s.scrollTop = clampInt(s.scrollTop, 0, maxTop)
 	}
 }
 
-// Render renders the ScrollView standalone (in inline mode it renders the full
-// child document so terminal scrollback owns scrolling).
-func (s *ScrollView) Render(ctx RenderContext, width int) Lines {
+// Render renders the ScrollView standalone (in ModeInline and ExitDumpTranscript
+// it renders the full child document so terminal scrollback owns scrolling).
+func (s *ScrollView) Render(ctx RenderContext, width int) []string {
 	if s.child == nil {
-		return Lines{Rows: []string{}, Width: width}
+		return nil
 	}
 	return s.child.Render(ctx, width)
 }
@@ -207,8 +260,22 @@ func paintScrollbar(canvas []string, box *LayoutBox, totalWidth int, th *theme.T
 			glyph = thumbGlyph
 		}
 		if atRightEdge {
-			// Fast path: content is already clipped to [0, geo.Column), so pad and append.
-			canvas[row] = ansi.PadRight(canvas[row], geo.Column) + ansi.SegmentReset + glyph
+			line := canvas[row]
+			lw := ansi.Width(line)
+			if lw > geo.Column {
+				line = ansi.Slice(line, 0, geo.Column)
+				lw = ansi.Width(line)
+			}
+			pad := geo.Column - lw
+			var sb strings.Builder
+			sb.Grow(len(line) + pad + len(ansi.SegmentReset) + len(glyph))
+			sb.WriteString(line)
+			if pad > 0 {
+				sb.WriteString(ansi.Spaces(pad))
+			}
+			sb.WriteString(ansi.SegmentReset)
+			sb.WriteString(glyph)
+			canvas[row] = sb.String()
 		} else {
 			canvas[row] = ansi.Composite(canvas[row], glyph, geo.Column, 1, totalWidth)
 		}

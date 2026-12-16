@@ -20,8 +20,6 @@ const (
 	selectLine
 )
 
-// docPoint is a coordinate inside the primary ScrollView's full document
-// (Row = document line index, Col = visible column).
 type docPoint struct {
 	Row int
 	Col int
@@ -58,7 +56,7 @@ func (s *selectionState) ordered() (start, end docPoint) {
 	return s.anchor, s.focus
 }
 
-func (s *selectionState) startPress(pt docPoint, docLines []string, now time.Time) {
+func (s *selectionState) startPress(pt docPoint, doc docView, now time.Time) {
 	if !s.lastClickAt.IsZero() && now.Sub(s.lastClickAt) <= multiClickWindow &&
 		s.lastClickPoint.Row == pt.Row && absInt(s.lastClickPoint.Col-pt.Col) <= 1 {
 		s.clickCount++
@@ -68,20 +66,21 @@ func (s *selectionState) startPress(pt docPoint, docLines []string, now time.Tim
 	s.lastClickAt = now
 	s.lastClickPoint = pt
 	s.dragging = true
+	docLen := doc.Len()
 
 	switch s.clickCount % 3 {
 	case 2:
 		s.granularity = selectWord
-		if pt.Row >= 0 && pt.Row < len(docLines) {
-			lo, hi := wordBoundsAt(ansi.Strip(docLines[pt.Row]), pt.Col)
+		if pt.Row >= 0 && pt.Row < docLen {
+			lo, hi := wordBoundsAt(ansi.Strip(doc.Row(pt.Row)), pt.Col)
 			s.anchor = docPoint{Row: pt.Row, Col: lo}
 			s.focus = docPoint{Row: pt.Row, Col: hi}
 			s.active = hi > lo
 		}
 	case 0:
 		s.granularity = selectLine
-		if pt.Row >= 0 && pt.Row < len(docLines) {
-			w := ansi.Width(docLines[pt.Row])
+		if pt.Row >= 0 && pt.Row < docLen {
+			w := ansi.Width(doc.Row(pt.Row))
 			s.anchor = docPoint{Row: pt.Row, Col: 0}
 			s.focus = docPoint{Row: pt.Row, Col: max(1, w)}
 			s.active = true
@@ -94,31 +93,32 @@ func (s *selectionState) startPress(pt docPoint, docLines []string, now time.Tim
 	}
 }
 
-func (s *selectionState) dragTo(pt docPoint, docLines []string) {
+func (s *selectionState) dragTo(pt docPoint, doc docView) {
 	if !s.dragging {
 		return
 	}
+	docLen := doc.Len()
 	switch s.granularity {
 	case selectLine:
 		if pt.Row >= s.anchor.Row {
 			s.anchor.Col = 0
 			w := 1
-			if pt.Row >= 0 && pt.Row < len(docLines) {
-				w = max(1, ansi.Width(docLines[pt.Row]))
+			if pt.Row >= 0 && pt.Row < docLen {
+				w = max(1, ansi.Width(doc.Row(pt.Row)))
 			}
 			s.focus = docPoint{Row: pt.Row, Col: w}
 		} else {
 			w := 1
-			if s.anchor.Row >= 0 && s.anchor.Row < len(docLines) {
-				w = max(1, ansi.Width(docLines[s.anchor.Row]))
+			if s.anchor.Row >= 0 && s.anchor.Row < docLen {
+				w = max(1, ansi.Width(doc.Row(s.anchor.Row)))
 			}
 			s.anchor.Col = w
 			s.focus = docPoint{Row: pt.Row, Col: 0}
 		}
 		s.active = true
 	case selectWord:
-		if pt.Row >= 0 && pt.Row < len(docLines) {
-			lo, hi := wordBoundsAt(ansi.Strip(docLines[pt.Row]), pt.Col)
+		if pt.Row >= 0 && pt.Row < docLen {
+			lo, hi := wordBoundsAt(ansi.Strip(doc.Row(pt.Row)), pt.Col)
 			if pointBefore(pt, s.anchor) {
 				s.focus = docPoint{Row: pt.Row, Col: lo}
 			} else {
@@ -136,20 +136,20 @@ func (s *selectionState) endDrag() {
 	s.dragging = false
 }
 
-// extractText returns the plain text covered by the active selection.
-func (s *selectionState) extractText(docLines []string) string {
-	if !s.active || len(docLines) == 0 {
+func (s *selectionState) extractText(doc docView) string {
+	docLen := doc.Len()
+	if !s.active || docLen == 0 {
 		return ""
 	}
 	start, end := s.ordered()
-	startRow := clampInt(start.Row, 0, len(docLines)-1)
-	endRow := clampInt(end.Row, 0, len(docLines)-1)
+	startRow := clampInt(start.Row, 0, docLen-1)
+	endRow := clampInt(end.Row, 0, docLen-1)
 	if startRow > endRow {
 		return ""
 	}
 	var out []string
 	for row := startRow; row <= endRow; row++ {
-		line := docLines[row]
+		line := doc.Row(row)
 		lineW := ansi.Width(line)
 		lo := 0
 		hi := lineW
@@ -168,8 +168,6 @@ func (s *selectionState) extractText(docLines []string) string {
 	return strings.Join(out, "\n")
 }
 
-// applySelection highlights the visible intersection of the active selection
-// inside the primary ScrollView box on screen.
 func applySelection(screen []string, frame *LayoutFrame, sel *selectionState, th *theme.Theme) []string {
 	if sel == nil || !sel.active || frame == nil || frame.PrimaryScrollView == nil {
 		return screen
@@ -240,9 +238,6 @@ func findScrollViewBox(root *LayoutBox, target *ScrollView) *LayoutBox {
 	return nil
 }
 
-// wordBoundsAt returns the visible column span [startCol, endCol) of the word
-// containing col, treating terminal path/identifier joiners as word characters
-// (matching iTerm2 and pi-tui).
 func wordBoundsAt(plain string, col int) (int, int) {
 	runes := []rune(plain)
 	if len(runes) == 0 {
