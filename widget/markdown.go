@@ -2,6 +2,8 @@ package widget
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/genai-io/tui-go"
 	"github.com/genai-io/tui-go/ansi"
@@ -97,7 +99,7 @@ func (m *Markdown) Render(ctx tui.RenderContext, width int) []string {
 			key := mdBlockCacheKey{raw: blk.raw, width: innerW, themeVersion: th.Version}
 			rendered, ok := m.blockCache[key]
 			if !ok {
-				rendered = renderMarkdownBlock(blk, innerW, th, m.highlighter, m.inlineCodeStyle)
+				rendered = renderMarkdownBlock(blk, innerW, th, m.highlighter, m.inlineCodeStyle, inlineAttrs{})
 				m.blockCache[key] = rendered
 			}
 			for _, line := range rendered {
@@ -149,12 +151,12 @@ func splitMarkdownBlocks(src string) []mdBlock {
 		}
 
 		// 1. Fenced code block (``` or ~~~).
-		if fence, lang, ok := parseFenceStart(trimmed); ok {
+		if fenceChar, fenceLen, lang, ok := parseFenceStart(trimmed); ok {
 			start := i
 			i++
 			var body []string
 			for i < len(rawLines) {
-				if isFenceEnd(strings.TrimSpace(rawLines[i]), fence) {
+				if isFenceEnd(strings.TrimSpace(rawLines[i]), fenceChar, fenceLen) {
 					i++
 					break
 				}
@@ -228,7 +230,7 @@ func splitMarkdownBlocks(src string) []mdBlock {
 		}
 
 		// 6. List run (- / * / + / 1.).
-		if _, _, ok := parseListItem(line); ok {
+		if isListItem(line) {
 			start := i
 			var listLines []string
 			for i < len(rawLines) {
@@ -236,7 +238,7 @@ func splitMarkdownBlocks(src string) []mdBlock {
 				if strings.TrimSpace(cur) == "" {
 					break
 				}
-				if _, _, isItem := parseListItem(cur); isItem || strings.HasPrefix(cur, "  ") || strings.HasPrefix(cur, "\t") {
+				if isListItem(cur) || strings.HasPrefix(cur, "  ") || strings.HasPrefix(cur, "\t") {
 					listLines = append(listLines, cur)
 					i++
 					continue
@@ -261,7 +263,7 @@ func splitMarkdownBlocks(src string) []mdBlock {
 				break
 			}
 			if i > start {
-				if _, _, ok := parseFenceStart(t); ok {
+				if _, _, _, ok := parseFenceStart(t); ok {
 					break
 				}
 				if _, _, ok := parseHeading(t); ok {
@@ -270,7 +272,10 @@ func splitMarkdownBlocks(src string) []mdBlock {
 				if isHorizontalRule(t) || strings.HasPrefix(t, ">") {
 					break
 				}
-				if _, _, ok := parseListItem(cur); ok {
+				if i+1 < len(rawLines) && looksLikeTableRow(t) && isTableSeparator(strings.TrimSpace(rawLines[i+1])) {
+					break
+				}
+				if isListItem(cur) {
 					break
 				}
 			}
@@ -286,33 +291,55 @@ func splitMarkdownBlocks(src string) []mdBlock {
 	return blocks
 }
 
-func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter CodeHighlighter, codeStyle InlineCodeStyler) []string {
+func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter CodeHighlighter, codeStyle InlineCodeStyler, base inlineAttrs) []string {
 	switch blk.kind {
 	case mdHeading:
-		text := renderInline(blk.lines[0], th, codeStyle)
-		st := th.Style().Bold()
+		headingAttrs := base
+		headingAttrs.bold = true
 		switch blk.level {
 		case 1:
-			st = st.Fg(th.Accent).Underline()
+			headingAttrs.baseFg = th.Accent
+			headingAttrs.underline = true
 		case 2:
-			st = st.Fg(th.Accent)
+			headingAttrs.baseFg = th.Accent
 		default:
-			st = st.Fg(th.TextBright)
+			headingAttrs.baseFg = th.TextBright
 		}
-		return ansi.Wrap(styleLines(ansi.Strip(text), st.Render), width)
+		text := renderInline(blk.lines[0], th, codeStyle, headingAttrs)
+		return ansi.Wrap(text, width)
 
 	case mdRule:
 		return []string{th.Fg(th.Border, strings.Repeat("─", max(1, width)))}
 
 	case mdBlockquote:
 		prefix := th.Fg(th.Border, "│ ")
-		innerW := max(1, width-2)
-		joined := renderInline(strings.Join(blk.lines, " "), th, codeStyle)
-		muted := func(line string) string { return th.Fg(th.Muted, line) }
-		wrapped := ansi.Wrap(styleLines(ansi.Strip(joined), muted), innerW)
-		out := make([]string, len(wrapped))
-		for i, l := range wrapped {
-			out[i] = prefix + l
+		innerBlocks := splitMarkdownBlocks(strings.Join(blk.lines, "\n"))
+		if len(innerBlocks) == 0 {
+			return []string{ansi.Truncate(prefix, width, "")}
+		}
+		quoteAttrs := base
+		if !quoteAttrs.baseFg.Set {
+			quoteAttrs.baseFg = th.Muted
+		}
+		if width <= 2 {
+			var out []string
+			for i, inner := range innerBlocks {
+				if i > 0 {
+					out = append(out, "")
+				}
+				out = append(out, renderMarkdownBlock(inner, width, th, highlighter, codeStyle, quoteAttrs)...)
+			}
+			return out
+		}
+		innerW := width - 2
+		var out []string
+		for i, inner := range innerBlocks {
+			if i > 0 {
+				out = append(out, prefix)
+			}
+			for _, l := range renderMarkdownBlock(inner, innerW, th, highlighter, codeStyle, quoteAttrs) {
+				out = append(out, prefix+l)
+			}
 		}
 		return out
 
@@ -347,7 +374,7 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 		var out []string
 		lastContW := 0
 		for _, rawLine := range blk.lines {
-			indent, marker, body, ok := parseListItemFull(rawLine)
+			indent, marker, body, kind, ok := parseListItem(rawLine)
 			if !ok {
 				contW := lastContW
 				if contW == 0 {
@@ -356,18 +383,27 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 				contW = min(contW, max(0, width-1))
 				contIndent := strings.Repeat(" ", contW)
 				innerW := max(1, width-contW)
-				wrapped := ansi.Wrap(renderInline(strings.TrimSpace(rawLine), th, codeStyle), innerW)
+				wrapped := ansi.Wrap(renderInline(strings.TrimSpace(rawLine), th, codeStyle, base), innerW)
 				for _, wl := range wrapped {
 					out = append(out, contIndent+wl)
 				}
 				continue
 			}
-			bullet := strings.Repeat(" ", indent) + th.Fg(th.Accent, marker) + " "
+			var markerColor theme.Color
+			switch kind {
+			case listMarkerTaskOpen:
+				markerColor = th.Dim
+			case listMarkerTaskDone:
+				markerColor = th.Success
+			default:
+				markerColor = th.Accent
+			}
+			bullet := strings.Repeat(" ", indent) + th.Fg(markerColor, marker) + " "
 			bulletW := indent + ansi.Width(marker) + 1
 			lastContW = bulletW
 			contIndent := strings.Repeat(" ", min(bulletW, max(0, width-1)))
 			innerW := max(1, width-bulletW)
-			wrapped := ansi.Wrap(renderInline(body, th, codeStyle), innerW)
+			wrapped := ansi.Wrap(renderInline(body, th, codeStyle, base), innerW)
 			for j, wl := range wrapped {
 				if j == 0 {
 					out = append(out, bullet+wl)
@@ -379,21 +415,20 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 		return out
 
 	case mdTable:
-		return renderMarkdownTable(blk.lines, width, th, codeStyle)
+		return renderMarkdownTable(blk.lines, width, th, codeStyle, base)
 
 	default: // mdParagraph
-		text := renderInline(strings.Join(blk.lines, " "), th, codeStyle)
+		text := renderInline(strings.Join(blk.lines, " "), th, codeStyle, base)
 		return ansi.Wrap(text, width)
 	}
 }
 
-// renderInline parses **bold**, *italic*, `code`, ~~strike~~, [label](url),
-// and <br> hard breaks, which it returns as "\n". Styles never span a break,
-// so every returned line carries its own.
-func renderInline(s string, th *theme.Theme, codeStyle InlineCodeStyler) string {
+// renderInline parses **bold**, __bold__, *italic*, _italic_, `code`, ~~strike~~,
+// [label](url), ![alt](url), <https://...>, backslash escapes, and <br> hard breaks.
+func renderInline(s string, th *theme.Theme, codeStyle InlineCodeStyler, attrs inlineAttrs) string {
 	lines := splitLineBreaks(s)
 	for i, line := range lines {
-		lines[i] = renderInlineLine(line, th, codeStyle, inlineFlags{})
+		lines[i] = renderInlineLine(line, th, codeStyle, attrs)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -406,6 +441,11 @@ func splitLineBreaks(s string) []string {
 	start := 0
 	for i := 0; i < len(s); {
 		switch s[i] {
+		case '\\':
+			if i+1 < len(s) && isASCIIPunct(s[i+1]) {
+				i += 2
+				continue
+			}
 		case '`':
 			if _, adv, ok := findCodeSpan(s[i:]); ok {
 				i += adv
@@ -449,20 +489,13 @@ func lineBreakTagLen(s string) int {
 	return 0
 }
 
-// styleLines applies style to each line of s on its own, so a style survives
-// wrapping and row-by-row rendering.
-func styleLines(s string, style func(string) string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		lines[i] = style(line)
-	}
-	return strings.Join(lines, "\n")
-}
-
-type inlineFlags struct {
-	bold   bool
-	italic bool
-	faint  bool
+type inlineAttrs struct {
+	bold      bool
+	italic    bool
+	faint     bool
+	link      bool
+	underline bool
+	baseFg    theme.Color
 }
 
 func resolveInlineCodeStyle(th *theme.Theme, styler InlineCodeStyler) theme.Style {
@@ -472,36 +505,78 @@ func resolveInlineCodeStyle(th *theme.Theme, styler InlineCodeStyler) theme.Styl
 	return th.Style().Fg(th.Accent)
 }
 
-func applyInlineFlags(st theme.Style, flags inlineFlags) theme.Style {
-	if flags.bold {
+func applyInlineAttrs(st theme.Style, attrs inlineAttrs) theme.Style {
+	if attrs.bold {
 		st = st.Bold()
 	}
-	if flags.italic {
+	if attrs.italic {
 		st = st.Italic()
 	}
-	if flags.faint {
+	if attrs.faint {
 		st = st.Faint()
+	}
+	if attrs.link || attrs.underline {
+		st = st.Underline()
 	}
 	return st
 }
 
-func renderInlineText(seg string, th *theme.Theme, flags inlineFlags) string {
+func renderInlineText(seg string, th *theme.Theme, attrs inlineAttrs) string {
 	if seg == "" {
 		return ""
 	}
-	if !flags.bold && !flags.italic && !flags.faint {
+	if !attrs.bold && !attrs.italic && !attrs.faint && !attrs.link && !attrs.underline && !attrs.baseFg.Set {
 		return seg
 	}
 	var st theme.Style
 	switch {
-	case flags.faint:
+	case attrs.link:
+		st = th.Style().Fg(th.Accent)
+	case attrs.faint:
 		st = th.Style().Fg(th.Dim)
-	case flags.bold:
+	case attrs.baseFg.Set:
+		st = th.Style().Fg(attrs.baseFg)
+	case attrs.bold:
 		st = th.Style().Fg(th.TextBright)
 	default:
 		st = th.Style().Fg(th.Text)
 	}
-	return applyInlineFlags(st, flags).Render(seg)
+	return applyInlineAttrs(st, attrs).Render(seg)
+}
+
+func isASCIIPunct(b byte) bool {
+	return (b >= '!' && b <= '/') ||
+		(b >= ':' && b <= '@') ||
+		(b >= '[' && b <= '`') ||
+		(b >= '{' && b <= '~')
+}
+
+func isASCIIControl(b byte) bool {
+	return b < 0x20 || b == 0x7f
+}
+
+func isInlineSpace(b byte) bool {
+	return b == ' ' || b == '\t'
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func prevIsWordRune(s string, i int) bool {
+	if i <= 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return isWordRune(r)
+}
+
+func nextIsWordRune(s string, i int) bool {
+	if i >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	return isWordRune(r)
 }
 
 // findCodeSpan parses a CommonMark backtick code span starting at s[0] == '`'.
@@ -536,9 +611,13 @@ func findCodeSpan(s string) (code string, advance int, ok bool) {
 }
 
 // findClosingDelim returns the byte index in s of delim outside backtick code
-// spans, or -1 if not found.
+// spans and backslash escapes, or -1 if not found.
 func findClosingDelim(s, delim string) int {
 	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) && isASCIIPunct(s[i+1]) {
+			i += 2
+			continue
+		}
 		if s[i] == '`' {
 			if _, adv, ok := findCodeSpan(s[i:]); ok {
 				i += adv
@@ -549,42 +628,197 @@ func findClosingDelim(s, delim string) int {
 			}
 			continue
 		}
+		if s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
+			if _, _, adv, ok := findInlineLink(s[i+1:]); ok {
+				i += 1 + adv
+				continue
+			}
+		}
+		if s[i] == '[' {
+			if _, _, adv, ok := findInlineLink(s[i:]); ok {
+				i += adv
+				continue
+			}
+		}
+		if s[i] == '<' {
+			if _, adv, ok := findAutolink(s[i:]); ok {
+				i += adv
+				continue
+			}
+		}
 		if strings.HasPrefix(s[i:], delim) {
-			if delim == "*" {
-				if (i+1 < len(s) && s[i+1] == '*') || (i > 0 && s[i-1] == '*') || (i > 0 && s[i-1] == ' ') {
-					i++
-					continue
-				}
-			} else if delim == "**" && i+2 < len(s) && s[i+2] == '*' {
-				// Let ***bold italic*** pair the outer ** with the trailing **.
+			if i == 0 || isInlineSpace(s[i-1]) {
 				i++
 				continue
 			}
-			if i > 0 {
-				return i
+			switch delim {
+			case "*":
+				if (i+1 < len(s) && s[i+1] == '*') || s[i-1] == '*' {
+					i++
+					continue
+				}
+			case "**":
+				if i+2 < len(s) && s[i+2] == '*' {
+					i++
+					continue
+				}
+			case "_":
+				if (i+1 < len(s) && s[i+1] == '_') || s[i-1] == '_' || nextIsWordRune(s, i+1) {
+					i++
+					continue
+				}
+			case "__":
+				if (i+2 < len(s) && s[i+2] == '_') || nextIsWordRune(s, i+2) {
+					i++
+					continue
+				}
 			}
+			return i
 		}
 		i++
 	}
 	return -1
 }
 
+func findInlineLink(s string) (label, url string, advance int, ok bool) {
+	if len(s) < 4 || s[0] != '[' {
+		return "", "", 0, false
+	}
+	bracketDepth := 1
+	closeBracket := -1
+	for i := 1; i < len(s); {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) && isASCIIPunct(s[i+1]) {
+				i += 2
+				continue
+			}
+		case '`':
+			if _, adv, found := findCodeSpan(s[i:]); found {
+				i += adv
+				continue
+			}
+			for i < len(s) && s[i] == '`' {
+				i++
+			}
+			continue
+		case '[':
+			bracketDepth++
+		case ']':
+			bracketDepth--
+			if bracketDepth == 0 {
+				closeBracket = i
+			}
+		}
+		if closeBracket >= 0 {
+			break
+		}
+		i++
+	}
+	if closeBracket < 0 {
+		return "", "", 0, false
+	}
+	openParen := closeBracket + 1
+	if openParen >= len(s) || s[openParen] != '(' {
+		return "", "", 0, false
+	}
+	parenDepth := 1
+	for j := openParen + 1; j < len(s); {
+		if isASCIIControl(s[j]) {
+			return "", "", 0, false
+		}
+		switch s[j] {
+		case '\\':
+			if j+1 < len(s) && isASCIIPunct(s[j+1]) {
+				j += 2
+				continue
+			}
+		case '(':
+			parenDepth++
+		case ')':
+			parenDepth--
+			if parenDepth == 0 {
+				return s[1:closeBracket], unescapeASCIIPunct(s[openParen+1 : j]), j + 1, true
+			}
+		}
+		j++
+	}
+	return "", "", 0, false
+}
+
+func unescapeASCIIPunct(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) && isASCIIPunct(s[i+1]) {
+			b.WriteByte(s[i+1])
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func findAutolink(s string) (url string, advance int, ok bool) {
+	if len(s) < 10 || s[0] != '<' {
+		return "", 0, false
+	}
+	lower := strings.ToLower(s[1:min(len(s), 9)])
+	var schemeLen int
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		schemeLen = 8
+	case strings.HasPrefix(lower, "http://"):
+		schemeLen = 7
+	default:
+		return "", 0, false
+	}
+	for i := 1 + schemeLen; i < len(s); i++ {
+		if isASCIIControl(s[i]) {
+			return "", 0, false
+		}
+		switch s[i] {
+		case '>':
+			if i == 1+schemeLen {
+				return "", 0, false
+			}
+			return s[1:i], i + 1, true
+		case ' ', '\t', '<':
+			return "", 0, false
+		}
+	}
+	return "", 0, false
+}
+
 // renderInlineLine renders the inline styles of one line of text.
-func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, flags inlineFlags) string {
+func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, attrs inlineAttrs) string {
 	var b strings.Builder
 	plainStart := 0
 	flushPlain := func(end int) {
 		if end > plainStart {
-			b.WriteString(renderInlineText(s[plainStart:end], th, flags))
+			b.WriteString(renderInlineText(s[plainStart:end], th, attrs))
 		}
 	}
 	i := 0
 	for i < len(s) {
+		// Backslash escape for ASCII punctuation.
+		if s[i] == '\\' && i+1 < len(s) && isASCIIPunct(s[i+1]) {
+			flushPlain(i)
+			b.WriteString(renderInlineText(s[i+1:i+2], th, attrs))
+			i += 2
+			plainStart = i
+			continue
+		}
 		// Inline code `...`
 		if s[i] == '`' {
 			if code, adv, ok := findCodeSpan(s[i:]); ok {
 				flushPlain(i)
-				st := applyInlineFlags(resolveInlineCodeStyle(th, codeStyle), flags)
+				st := applyInlineAttrs(resolveInlineCodeStyle(th, codeStyle), attrs)
 				b.WriteString(st.Render(code))
 				i += adv
 				plainStart = i
@@ -595,29 +829,78 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			}
 			continue
 		}
-		// Link [label](url)
-		if s[i] == '[' {
-			if closeBr := strings.IndexByte(s[i+1:], ']'); closeBr >= 0 {
-				after := i + 1 + closeBr + 1
-				if after < len(s) && s[after] == '(' {
-					if closePar := strings.IndexByte(s[after+1:], ')'); closePar >= 0 {
-						flushPlain(i)
-						label := s[i+1 : i+1+closeBr]
-						url := s[after+1 : after+1+closePar]
-						st := applyInlineFlags(th.Style().Fg(th.Accent).Underline(), flags)
-						b.WriteString(ansi.Hyperlink(st.Render(label), url))
-						i = after + 1 + closePar + 1
-						plainStart = i
-						continue
+		// Inline image ![alt](url)
+		if s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
+			if label, url, adv, ok := findInlineLink(s[i+1:]); ok {
+				flushPlain(i)
+				next := attrs
+				next.link = true
+				rendered := renderInlineLine(label, th, codeStyle, next)
+				if rendered == "" {
+					rendered = renderInlineText(url, th, next)
+				}
+				if rendered != "" {
+					if attrs.link {
+						b.WriteString(rendered)
+					} else {
+						b.WriteString(ansi.Hyperlink(rendered, url))
 					}
 				}
+				i += 1 + adv
+				plainStart = i
+				continue
 			}
 		}
+		// Link [label](url)
+		if !attrs.link && s[i] == '[' {
+			if label, url, adv, ok := findInlineLink(s[i:]); ok {
+				flushPlain(i)
+				next := attrs
+				next.link = true
+				if rendered := renderInlineLine(label, th, codeStyle, next); rendered != "" {
+					b.WriteString(ansi.Hyperlink(rendered, url))
+				}
+				i += adv
+				plainStart = i
+				continue
+			}
+		}
+		// Autolink <https://...> / <http://...>
+		if !attrs.link && s[i] == '<' {
+			if url, adv, ok := findAutolink(s[i:]); ok {
+				flushPlain(i)
+				next := attrs
+				next.link = true
+				b.WriteString(ansi.Hyperlink(renderInlineText(url, th, next), url))
+				i += adv
+				plainStart = i
+				continue
+			}
+		}
+		// Skip intraword underscore runs so identifiers like foo__bar_ stay literal.
+		if s[i] == '_' && prevIsWordRune(s, i) {
+			for i < len(s) && s[i] == '_' {
+				i++
+			}
+			continue
+		}
 		// Bold **...**
-		if !flags.bold && i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
+		if i+2 < len(s) && s[i] == '*' && s[i+1] == '*' && !isInlineSpace(s[i+2]) {
 			if end := findClosingDelim(s[i+2:], "**"); end > 0 {
 				flushPlain(i)
-				next := flags
+				next := attrs
+				next.bold = true
+				b.WriteString(renderInlineLine(s[i+2:i+2+end], th, codeStyle, next))
+				i += end + 4
+				plainStart = i
+				continue
+			}
+		}
+		// Bold __...__
+		if i+2 < len(s) && s[i] == '_' && s[i+1] == '_' && !isInlineSpace(s[i+2]) {
+			if end := findClosingDelim(s[i+2:], "__"); end > 0 {
+				flushPlain(i)
+				next := attrs
 				next.bold = true
 				b.WriteString(renderInlineLine(s[i+2:i+2+end], th, codeStyle, next))
 				i += end + 4
@@ -626,10 +909,10 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			}
 		}
 		// Strikethrough ~~...~~
-		if !flags.faint && i+1 < len(s) && s[i] == '~' && s[i+1] == '~' {
+		if !attrs.faint && i+2 < len(s) && s[i] == '~' && s[i+1] == '~' && !isInlineSpace(s[i+2]) {
 			if end := findClosingDelim(s[i+2:], "~~"); end > 0 {
 				flushPlain(i)
-				next := flags
+				next := attrs
 				next.faint = true
 				b.WriteString(renderInlineLine(s[i+2:i+2+end], th, codeStyle, next))
 				i += end + 4
@@ -638,10 +921,22 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			}
 		}
 		// Italic *...*
-		if !flags.italic && s[i] == '*' && (i+1 >= len(s) || (s[i+1] != '*' && s[i+1] != ' ')) {
+		if !attrs.italic && s[i] == '*' && i+1 < len(s) && s[i+1] != '*' && !isInlineSpace(s[i+1]) {
 			if end := findClosingDelim(s[i+1:], "*"); end > 0 {
 				flushPlain(i)
-				next := flags
+				next := attrs
+				next.italic = true
+				b.WriteString(renderInlineLine(s[i+1:i+1+end], th, codeStyle, next))
+				i += end + 2
+				plainStart = i
+				continue
+			}
+		}
+		// Italic _..._
+		if !attrs.italic && s[i] == '_' && i+1 < len(s) && s[i+1] != '_' && !isInlineSpace(s[i+1]) {
+			if end := findClosingDelim(s[i+1:], "_"); end > 0 {
+				flushPlain(i)
+				next := attrs
 				next.italic = true
 				b.WriteString(renderInlineLine(s[i+1:i+1+end], th, codeStyle, next))
 				i += end + 2
@@ -655,7 +950,49 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 	return b.String()
 }
 
-func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle InlineCodeStyler) []string {
+type tableAlign uint8
+
+const (
+	tableAlignLeft tableAlign = iota
+	tableAlignCenter
+	tableAlignRight
+)
+
+func parseTableAlignments(sepRow string, cols int) []tableAlign {
+	aligns := make([]tableAlign, cols)
+	cells := splitTableCells(sepRow)
+	for c := 0; c < cols && c < len(cells); c++ {
+		left := strings.HasPrefix(cells[c], ":")
+		right := strings.HasSuffix(cells[c], ":")
+		switch {
+		case left && right:
+			aligns[c] = tableAlignCenter
+		case right:
+			aligns[c] = tableAlignRight
+		default:
+			aligns[c] = tableAlignLeft
+		}
+	}
+	return aligns
+}
+
+func padTableCell(text string, width int, align tableAlign) string {
+	if align == tableAlignLeft {
+		return ansi.PadRight(text, width)
+	}
+	w := ansi.Width(text)
+	if w >= width {
+		return ansi.PadRight(text, width)
+	}
+	pad := width - w
+	if align == tableAlignRight {
+		return ansi.Spaces(pad) + text
+	}
+	left := pad / 2
+	return ansi.Spaces(left) + text + ansi.Spaces(pad-left)
+}
+
+func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle InlineCodeStyler, base inlineAttrs) []string {
 	if len(rawRows) < 2 {
 		return nil
 	}
@@ -664,6 +1001,7 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle
 	if cols == 0 {
 		return nil
 	}
+	aligns := parseTableAlignments(rawRows[1], cols)
 	var body [][]string
 	for _, r := range rawRows[2:] {
 		cells := splitTableCells(r)
@@ -673,14 +1011,18 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle
 		body = append(body, cells[:cols])
 	}
 
+	headerAttrs := base
+	headerAttrs.bold = true
+	headerAttrs.baseFg = th.TextBright
+
 	// Measure natural column widths.
 	colW := make([]int, cols)
 	for c, h := range header {
-		colW[c] = max(1, linesWidth(renderInline(h, th, codeStyle)))
+		colW[c] = max(1, linesWidth(renderInline(h, th, codeStyle, headerAttrs)))
 	}
 	for _, row := range body {
 		for c, cell := range row {
-			colW[c] = max(colW[c], linesWidth(renderInline(cell, th, codeStyle)))
+			colW[c] = max(colW[c], linesWidth(renderInline(cell, th, codeStyle, base)))
 		}
 	}
 
@@ -717,11 +1059,12 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle
 	dataRow := func(cells []string, isHeader bool) []string {
 		wrappedCells := make([][]string, cols)
 		maxLines := 1
+		attrs := base
+		if isHeader {
+			attrs = headerAttrs
+		}
 		for c, cell := range cells {
-			rendered := renderInline(cell, th, codeStyle)
-			if isHeader {
-				rendered = styleLines(ansi.Strip(rendered), th.Style().Fg(th.TextBright).Bold().Render)
-			}
+			rendered := renderInline(cell, th, codeStyle, attrs)
 			wl := ansi.Wrap(rendered, colW[c])
 			wrappedCells[c] = wl
 			maxLines = max(maxLines, len(wl))
@@ -736,7 +1079,7 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle
 					text = wrappedCells[c][lineIdx]
 				}
 				sb.WriteByte(' ')
-				sb.WriteString(ansi.PadRight(text, colW[c]))
+				sb.WriteString(padTableCell(text, colW[c], aligns[c]))
 				sb.WriteString(ansi.SegmentReset)
 				sb.WriteByte(' ')
 				sb.WriteString(border("│"))
@@ -781,18 +1124,30 @@ func linesWidth(s string) int {
 	return w
 }
 
-func parseFenceStart(trimmed string) (fence, lang string, ok bool) {
-	if strings.HasPrefix(trimmed, "```") {
-		return "```", strings.TrimSpace(trimmed[3:]), true
+func parseFenceStart(trimmed string) (fenceChar byte, fenceLen int, lang string, ok bool) {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, "", false
 	}
-	if strings.HasPrefix(trimmed, "~~~") {
-		return "~~~", strings.TrimSpace(trimmed[3:]), true
+	fenceChar = trimmed[0]
+	for fenceLen < len(trimmed) && trimmed[fenceLen] == fenceChar {
+		fenceLen++
 	}
-	return "", "", false
+	if fenceLen < 3 {
+		return 0, 0, "", false
+	}
+	lang = strings.TrimSpace(trimmed[fenceLen:])
+	if fenceChar == '`' && strings.ContainsRune(lang, '`') {
+		return 0, 0, "", false
+	}
+	return fenceChar, fenceLen, lang, true
 }
 
-func isFenceEnd(trimmed, fence string) bool {
-	return strings.HasPrefix(trimmed, fence) && strings.TrimSpace(trimmed[len(fence):]) == ""
+func isFenceEnd(trimmed string, fenceChar byte, minLen int) bool {
+	n := 0
+	for n < len(trimmed) && trimmed[n] == fenceChar {
+		n++
+	}
+	return n >= minLen && strings.TrimSpace(trimmed[n:]) == ""
 }
 
 func parseHeading(trimmed string) (level int, text string, ok bool) {
@@ -802,7 +1157,19 @@ func parseHeading(trimmed string) (level int, text string, ok bool) {
 	if level == 0 || level >= len(trimmed) || trimmed[level] != ' ' {
 		return 0, "", false
 	}
-	return level, strings.TrimSpace(trimmed[level+1:]), true
+	text = strings.TrimSpace(trimmed[level+1:])
+	if text != "" && text[len(text)-1] == '#' {
+		end := len(text)
+		for end > 0 && text[end-1] == '#' {
+			end--
+		}
+		if end == 0 {
+			text = ""
+		} else if text[end-1] == ' ' || text[end-1] == '\t' {
+			text = strings.TrimSpace(text[:end])
+		}
+	}
+	return level, text, true
 }
 
 func isHorizontalRule(trimmed string) bool {
@@ -824,27 +1191,55 @@ func isHorizontalRule(trimmed string) bool {
 	return count >= 3
 }
 
-func parseListItem(line string) (marker, body string, ok bool) {
-	_, marker, body, ok = parseListItemFull(line)
-	return marker, body, ok
+type listMarkerKind uint8
+
+const (
+	listMarkerBullet listMarkerKind = iota
+	listMarkerOrdered
+	listMarkerTaskOpen
+	listMarkerTaskDone
+)
+
+func isListItem(line string) bool {
+	_, _, _, _, ok := parseListItem(line)
+	return ok
 }
 
-func parseListItemFull(line string) (indent int, marker, body string, ok bool) {
-	for indent < len(line) && line[indent] == ' ' {
-		indent++
+func parseListItem(line string) (indent int, marker, body string, kind listMarkerKind, ok bool) {
+	pos := 0
+	for pos < len(line) {
+		switch line[pos] {
+		case ' ':
+			indent++
+			pos++
+		case '\t':
+			indent += 2
+			pos++
+		default:
+			goto doneIndent
+		}
 	}
-	rest := line[indent:]
+doneIndent:
+	rest := line[pos:]
 	if len(rest) >= 2 && (rest[0] == '-' || rest[0] == '*' || rest[0] == '+') && rest[1] == ' ' {
-		return indent, "•", rest[2:], true
+		body = rest[2:]
+		switch {
+		case body == "[ ]" || strings.HasPrefix(body, "[ ] "):
+			return indent, "☐", strings.TrimPrefix(body[3:], " "), listMarkerTaskOpen, true
+		case body == "[x]" || body == "[X]" || strings.HasPrefix(body, "[x] ") || strings.HasPrefix(body, "[X] "):
+			return indent, "☑", strings.TrimPrefix(body[3:], " "), listMarkerTaskDone, true
+		default:
+			return indent, "•", body, listMarkerBullet, true
+		}
 	}
 	j := 0
 	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
 		j++
 	}
-	if j > 0 && j+1 < len(rest) && rest[j] == '.' && rest[j+1] == ' ' {
-		return indent, rest[:j+1], rest[j+2:], true
+	if j > 0 && j+1 < len(rest) && (rest[j] == '.' || rest[j] == ')') && rest[j+1] == ' ' {
+		return indent, rest[:j+1], rest[j+2:], listMarkerOrdered, true
 	}
-	return 0, "", "", false
+	return 0, "", "", listMarkerBullet, false
 }
 
 func looksLikeTableRow(trimmed string) bool {
@@ -855,10 +1250,29 @@ func isTableSeparator(trimmed string) bool {
 	if !strings.Contains(trimmed, "|") || !strings.Contains(trimmed, "-") {
 		return false
 	}
-	for i := 0; i < len(trimmed); i++ {
-		switch trimmed[i] {
-		case '|', '-', ':', ' ':
-		default:
+	cells := splitTableCells(trimmed)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		if !isTableSeparatorCell(cell) {
+			return false
+		}
+	}
+	return true
+}
+
+func isTableSeparatorCell(cell string) bool {
+	if cell == "" {
+		return false
+	}
+	s := strings.TrimPrefix(cell, ":")
+	s = strings.TrimSuffix(s, ":")
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] != '-' {
 			return false
 		}
 	}
@@ -867,11 +1281,66 @@ func isTableSeparator(trimmed string) bool {
 
 func splitTableCells(row string) []string {
 	row = strings.TrimSpace(row)
-	row = strings.TrimPrefix(row, "|")
-	row = strings.TrimSuffix(row, "|")
-	parts := strings.Split(row, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+	var cells []string
+	start := 0
+	for i := 0; i < len(row); {
+		switch row[i] {
+		case '`':
+			if _, adv, ok := findCodeSpan(row[i:]); ok {
+				i += adv
+				continue
+			}
+			for i < len(row) && row[i] == '`' {
+				i++
+			}
+			continue
+		case '\\':
+			if i+1 < len(row) && isASCIIPunct(row[i+1]) {
+				i += 2
+				continue
+			}
+		case '|':
+			cells = append(cells, row[start:i])
+			i++
+			start = i
+			continue
+		}
+		i++
 	}
-	return parts
+	cells = append(cells, row[start:])
+	if len(cells) > 1 && strings.TrimSpace(cells[0]) == "" {
+		cells = cells[1:]
+	}
+	if len(cells) > 1 && strings.TrimSpace(cells[len(cells)-1]) == "" {
+		cells = cells[:len(cells)-1]
+	}
+	for i, c := range cells {
+		cells[i] = unescapeTablePipes(strings.TrimSpace(c))
+	}
+	return cells
+}
+
+func unescapeTablePipes(s string) string {
+	if !strings.Contains(s, `\|`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) {
+			if s[i+1] == '|' {
+				b.WriteByte('|')
+				i += 2
+				continue
+			}
+			if s[i+1] == '\\' {
+				b.WriteString(`\\`)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
 }
