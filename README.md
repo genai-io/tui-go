@@ -6,7 +6,7 @@
 
 **A fast, lightweight, line-based differential TUI engine for Go — built for streaming AI agent CLIs.**
 
-## Why tui-go?
+## Why?
 
 - **O(viewport) streaming** — `List` virtualizes off-screen content with O(1) dirty tracking; 50,000-line transcripts still stream at **~14 µs/frame**.
 - **Line-based diff, zero flicker** — Components return plain `[]string` rows (no 2D cell grid); only changed rows flush inside a single DEC 2026 sync frame.
