@@ -6,16 +6,14 @@
 
 **A fast, lightweight, line-based differential TUI engine for Go — built for streaming AI agent CLIs.**
 
-Powering [`san`](https://github.com/genai-io/san). Engineered from first principles for high-frequency token streaming, massive transcripts, native mouse and IME input, and tear-free rendering in both fullscreen and inline terminal modes.
-
 ## Why tui-go?
 
-- **Constant-time streaming at 50,000+ lines** — `List` virtualizes off-screen content with prefix-sum offsets and O(1) dirty tracking. Streaming stays at **~14 µs/frame** whether your transcript has 500 or 50,000 lines.
-- **Line-based diffing, no 2D cell grid** — Components return plain, read-only `[]string` rows. Every frame compares against the previous frame row-by-row and flushes only changed rows inside a single DEC 2026 synchronized update — zero flicker, zero wasted terminal writes.
-- **Four composable containers, one mental model** — Build any interface from `Box`, `VStack`/`HStack`, `Scroll`, and `List` with chainable sizing and visibility modifiers (`.Fill()`, `.Fixed()`, `.Min()`, `.Max()`, `.When()`).
-- **One tree, two screen modes** — Run in `ModeFullscreen` (alternate screen with mouse selection, `Ctrl+F` search, scrollbars, and `ExitDumpTranscript` on exit) or `ModeInline` (primary screen), and switch live at runtime.
-- **Built for modern terminals** — Includes block-cached streaming Markdown, multi-line `Editor` with hardware IME cursor placement, fuzzy `Select`, anchored overlays, Kitty/iTerm2 images, dark/light theme auto-detection, and a deterministic `term.Headless` backend for fast tests.
-- **Near-zero dependencies** — Minimal external footprint and zero external test dependencies: fast builds, small binaries, easy to audit.
+- **O(viewport) streaming** — `List` virtualizes off-screen content with O(1) dirty tracking; 50,000-line transcripts still stream at **~14 µs/frame**.
+- **Line-based diff, zero flicker** — Components return plain `[]string` rows (no 2D cell grid); only changed rows flush inside a single DEC 2026 sync frame.
+- **Four composable containers** — Build any layout from `Box`, `VStack`/`HStack`, `Scroll`, and `List` with chainable `.Fill()`, `.Fixed()`, `.Min()`, `.Max()`, and `.When()`.
+- **One tree, two screen modes** — Switch live between `ModeFullscreen` (alternate screen, mouse selection, `Ctrl+F` search, `ExitDumpTranscript`) and `ModeInline` (primary screen).
+- **Modern terminal ready** — Streaming Markdown, multi-line `Editor` with IME cursor, fuzzy `Select`, overlays, Kitty/iTerm2 images, auto dark/light themes, and `term.Headless` testing.
+- **Near-zero dependencies** — Minimal footprint, zero external test dependencies, fast builds.
 
 ## Architecture
 
@@ -184,6 +182,10 @@ End-to-end benchmarks through `term.Headless` (`go test -bench=. -benchmem .`, A
 go vet ./...
 go test -race ./...
 ```
+
+## Used By
+
+- [`san`](https://github.com/genai-io/san) — terminal AI coding assistant.
 
 ## License
 
