@@ -317,15 +317,25 @@ func renderMarkdownBlockWithFlags(blk mdBlock, width int, th *theme.Theme, highl
 
 	case mdBlockquote:
 		prefix := th.Fg(th.Border, "│ ")
-		innerW := max(1, width-2)
 		innerBlocks := splitMarkdownBlocks(strings.Join(blk.lines, "\n"))
 		if len(innerBlocks) == 0 {
-			return []string{prefix}
+			return []string{ansi.Truncate(prefix, width, "")}
 		}
 		quoteFlags := base
 		if !quoteFlags.baseFg.Set {
 			quoteFlags.baseFg = th.Muted
 		}
+		if width <= 2 {
+			var out []string
+			for i, inner := range innerBlocks {
+				if i > 0 {
+					out = append(out, "")
+				}
+				out = append(out, renderMarkdownBlockWithFlags(inner, width, th, highlighter, codeStyle, quoteFlags)...)
+			}
+			return out
+		}
+		innerW := width - 2
 		var out []string
 		for i, inner := range innerBlocks {
 			if i > 0 {
@@ -553,6 +563,10 @@ func isInlineSpace(b byte) bool {
 	return b == ' ' || b == '\t'
 }
 
+func isControlByte(b byte) bool {
+	return b < 0x20 || b == 0x7f
+}
+
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
@@ -574,7 +588,7 @@ func nextIsWordRune(s string, i int) bool {
 }
 
 // findCodeSpan parses a CommonMark backtick code span starting at s[0] == '`'.
-// It supports single and multi-backtick delimiters (e.g. “foo `bar` “).
+// It supports single and multi-backtick delimiters (e.g. ``foo `bar` ``).
 func findCodeSpan(s string) (code string, advance int, ok bool) {
 	if len(s) == 0 || s[0] != '`' {
 		return "", 0, false
@@ -621,6 +635,24 @@ func findClosingDelim(s, delim string) int {
 				i++
 			}
 			continue
+		}
+		if s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
+			if _, _, adv, ok := findInlineLink(s[i+1:]); ok {
+				i += 1 + adv
+				continue
+			}
+		}
+		if s[i] == '[' {
+			if _, _, adv, ok := findInlineLink(s[i:]); ok {
+				i += adv
+				continue
+			}
+		}
+		if s[i] == '<' {
+			if _, adv, ok := findAutolink(s[i:]); ok {
+				i += adv
+				continue
+			}
 		}
 		if strings.HasPrefix(s[i:], delim) {
 			if i == 0 || isInlineSpace(s[i-1]) {
@@ -700,6 +732,9 @@ func findInlineLink(s string) (label, url string, advance int, ok bool) {
 	}
 	parenDepth := 1
 	for j := after + 1; j < len(s); {
+		if isControlByte(s[j]) {
+			return "", "", 0, false
+		}
 		switch s[j] {
 		case '\\':
 			if j+1 < len(s) && isASCIIPunct(s[j+1]) {
@@ -752,6 +787,9 @@ func findAutolink(s string) (url string, advance int, ok bool) {
 		return "", 0, false
 	}
 	for i := 1 + schemeLen; i < len(s); i++ {
+		if isControlByte(s[i]) {
+			return "", 0, false
+		}
 		switch s[i] {
 		case '>':
 			if i == 1+schemeLen {
@@ -800,7 +838,7 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			continue
 		}
 		// Inline image ![alt](url)
-		if !flags.link && s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
+		if s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
 			if label, url, adv, ok := findInlineLink(s[i+1:]); ok {
 				flushPlain(i)
 				next := flags
@@ -810,7 +848,11 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 					rendered = renderInlineText(url, th, next)
 				}
 				if rendered != "" {
-					b.WriteString(ansi.Hyperlink(rendered, url))
+					if flags.link {
+						b.WriteString(rendered)
+					} else {
+						b.WriteString(ansi.Hyperlink(rendered, url))
+					}
 				}
 				i += 1 + adv
 				plainStart = i
@@ -843,8 +885,15 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 				continue
 			}
 		}
+		// Skip intraword underscore runs so identifiers like foo__bar_ stay literal.
+		if s[i] == '_' && prevIsWordRune(s, i) {
+			for i < len(s) && s[i] == '_' {
+				i++
+			}
+			continue
+		}
 		// Bold **...**
-		if !flags.bold && i+2 < len(s) && s[i] == '*' && s[i+1] == '*' && !isInlineSpace(s[i+2]) {
+		if i+2 < len(s) && s[i] == '*' && s[i+1] == '*' && !isInlineSpace(s[i+2]) {
 			if end := findClosingDelim(s[i+2:], "**"); end > 0 {
 				flushPlain(i)
 				next := flags
@@ -856,7 +905,7 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			}
 		}
 		// Bold __...__
-		if !flags.bold && i+2 < len(s) && s[i] == '_' && s[i+1] == '_' && !isInlineSpace(s[i+2]) && !prevIsWordRune(s, i) {
+		if i+2 < len(s) && s[i] == '_' && s[i+1] == '_' && !isInlineSpace(s[i+2]) {
 			if end := findClosingDelim(s[i+2:], "__"); end > 0 {
 				flushPlain(i)
 				next := flags
@@ -892,7 +941,7 @@ func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, fla
 			}
 		}
 		// Italic _..._
-		if !flags.italic && s[i] == '_' && i+1 < len(s) && s[i+1] != '_' && !isInlineSpace(s[i+1]) && !prevIsWordRune(s, i) {
+		if !flags.italic && s[i] == '_' && i+1 < len(s) && s[i+1] != '_' && !isInlineSpace(s[i+1]) {
 			if end := findClosingDelim(s[i+1:], "_"); end > 0 {
 				flushPlain(i)
 				next := flags
