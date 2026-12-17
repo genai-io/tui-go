@@ -1,6 +1,6 @@
 module github.com/genai-io/tui-go
 
-go 1.26.9
+go 1.26.0
 
 require (
 	github.com/charmbracelet/x/ansi v0.12.0

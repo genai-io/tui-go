@@ -569,3 +569,30 @@ func TestUnifiedContainerLayoutConstraints(t *testing.T) {
 		t.Fatalf("ScrollToBottom should re-engage PinBottom")
 	}
 }
+
+func TestOverlaySetHiddenAndFocusRestore(t *testing.T) {
+	ht := term.NewHeadless(40, 10)
+	ed := widget.NewEditor(widget.EditorOptions{Prompt: "> "})
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(ed)
+	app.SetFocus(ed)
+
+	ov := tui.Box(tui.Text("Overlay")).Border(tui.BorderRounded)
+	h := app.ShowOverlay(ov, tui.OverlayOptions{Anchor: tui.AnchorCenter, Width: tui.Cells(20)})
+	app.RenderNow()
+	if app.Focused() != ov || h.Hidden() {
+		t.Fatalf("expected overlay focused and visible")
+	}
+
+	h.SetHidden(true)
+	app.RenderNow()
+	if !h.Hidden() || app.Focused() != ed {
+		t.Fatalf("expected hiding overlay to restore focus to editor, hidden=%v focused=%T", h.Hidden(), app.Focused())
+	}
+
+	h.Focus()
+	app.RenderNow()
+	if h.Hidden() || app.Focused() != ov {
+		t.Fatalf("expected Focus() to unhide and re-focus overlay")
+	}
+}

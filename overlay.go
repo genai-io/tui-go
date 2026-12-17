@@ -93,7 +93,11 @@ func (h *OverlayHandle) SetHidden(hidden bool) {
 		return
 	}
 	h.entry.hidden = hidden
-	h.app.reconcileOverlayFocus()
+	if hidden {
+		h.app.reconcileOverlayFocus(h.entry)
+	} else {
+		h.app.reconcileOverlayFocus(nil)
+	}
 	h.app.RequestRender()
 }
 

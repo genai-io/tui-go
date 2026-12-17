@@ -298,11 +298,15 @@ func (a *App) focusOverlay(target *overlayEntry) {
 	a.RequestRender()
 }
 
-func (a *App) reconcileOverlayFocus() {
+func (a *App) reconcileOverlayFocus(hiddenEntry *overlayEntry) {
 	if top := a.topCapturingOverlay(); top != nil {
 		if a.focused != top.comp {
 			a.SetFocus(top.comp)
 		}
+		return
+	}
+	if hiddenEntry != nil && a.focused == hiddenEntry.comp {
+		a.SetFocus(hiddenEntry.preFocus)
 	}
 }
 

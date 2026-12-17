@@ -236,13 +236,13 @@ func (t *Theme) Style() Style {
 	return Style{profile: p}
 }
 
-func (s Style) Fg(c Color) Style   { s.fg = c; return s }
-func (s Style) Bg(c Color) Style   { s.bg = c; return s }
-func (s Style) Bold() Style        { s.bold = true; return s }
-func (s Style) Faint() Style       { s.faint = true; return s }
-func (s Style) Italic() Style      { s.italic = true; return s }
-func (s Style) Underline() Style   { s.underline = true; return s }
-func (s Style) Reverse() Style     { s.reverse = true; return s }
+func (s Style) Fg(c Color) Style { s.fg = c; return s }
+func (s Style) Bg(c Color) Style { s.bg = c; return s }
+func (s Style) Bold() Style      { s.bold = true; return s }
+func (s Style) Faint() Style     { s.faint = true; return s }
+func (s Style) Italic() Style    { s.italic = true; return s }
+func (s Style) Underline() Style { s.underline = true; return s }
+func (s Style) Reverse() Style   { s.reverse = true; return s }
 
 // Render wraps text in the style's SGR prefix and reset suffix.
 // Multi-line strings re-apply the prefix on every line so line slicing stays safe.
