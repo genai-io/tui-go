@@ -18,7 +18,7 @@ A lightweight, line-based differential Terminal User Interface library for Go, i
                                 ▼
   ┌──────────────────────────────────────────────────────────────┐
   │                 App (single-owner UI goroutine)              │
-  │  · ~60fps frame coalescing · Focus & Slot · Bind / Mouse/Key │
+  │  · ~60fps frame coalescing · Focus & Box · Bind / Mouse/Key  │
   └─────────────────────────────┬────────────────────────────────┘
                                 │
                                 ▼
@@ -74,7 +74,7 @@ import (
 
 func main() {
 	doc := tui.NewList(tui.Text("Welcome to tui-go (Ctrl+F search · Ctrl+C quit)").Pad(1, 0))
-	view := tui.Scroll(doc, tui.FollowEnd)
+	view := tui.Scroll(doc).PinBottom()
 	app := tui.New(tui.Options{ExitOutput: tui.ExitDumpTranscript})
 
 	var ed *widget.Editor
@@ -92,7 +92,7 @@ func main() {
 
 			reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
 			doc.Append(reply, tui.Spacer(1))
-			view.ScrollToEnd()
+			view.ScrollToBottom()
 
 			go func() {
 				for _, chunk := range []string{"Received **", prompt, "**.\n\nFast, clean, tear-free."} {
@@ -104,10 +104,10 @@ func main() {
 	})
 
 	app.SetRoot(tui.VStack(
-		tui.Expand(view),
-		tui.Fixed(1, tui.Rule()),
-		tui.Clamp(1, 6, ed),
-		tui.Fixed(1, tui.Rule()),
+		view.Fill(),
+		tui.Box(tui.Rule()).Fixed(1),
+		tui.Box(ed).Min(1).Max(6),
+		tui.Box(tui.Rule()).Fixed(1),
 	))
 	app.SetFocus(ed)
 	app.Bind("ctrl+c", app.Quit)
@@ -120,7 +120,7 @@ func main() {
 
 ```bash
 go run ./examples/minimal  # ~40-line streaming chat
-go run ./examples/agent    # Streaming Markdown, collapsible tool cards, Slot approval, Command Palette, mode/theme switch
+go run ./examples/agent    # Streaming Markdown, collapsible tool cards, Box approval, Command Palette, mode/theme switch
 go run ./examples/stress   # 50,000-line high-frequency streaming monitor
 ```
 
@@ -129,7 +129,7 @@ go run ./examples/stress   # 50,000-line high-frequency streaming monitor
 ## Core API
 
 - **Components & Caching**: Implement `Render(ctx RenderContext, width int) []string` (or wrap a function with `tui.Func`). Embed zero-value `tui.Node`, call `Changed()` on state updates, and wrap rendering with `Cache(ctx, width, build)` for automatic `(width, theme.Version)` memoization and O(1) `List` dirty tracking.
-- **Layout & Slots**: `VStack` / `HStack` accept any `Component` directly (natural size by default), composed with `Expand`, `Fixed`, `Clamp`, `When` / `WhenSize`, and `Slot` (swappable child with automatic focus and input forwarding).
+- **Four Orthogonal Containers**: `Box` (universal single-child container for layout constraints `.Fill`/`.Fixed`/`.Min`/`.Max`/`.Shrink`/`.When`/`.WhenSize`, dynamic `.Set`/`.Clear` swapping, and optional `.Border`/`.Title`/`.Pad`), `VStack`/`HStack` (multi-child linear layout), `Scroll` (`.PinBottom()`, `.Primary()`, `.Scrollbar(...)`), and `List` (virtualized O(viewport) document). All containers expose the same chainable layout methods directly.
 - **Concurrency & Input**: Background goroutines mutate UI state via `app.Update(func())` (auto-coalesced). Components handle keys with `HandleKey(tui.KeyEvent) bool`; global shortcuts use `app.Bind("ctrl+p", fn)` or `app.OnKey(fn)`.
 - **Themes & Ergonomics**: WCAG-verified `DefaultDark()` / `DefaultLight()`, OSC 11 + Mode 2031 dark/light detection, OKLab ANSI-256 fallback, `ExitDumpTranscript`, `Suspend()`, and panic-safe terminal restoration.
 
@@ -139,7 +139,7 @@ go run ./examples/stress   # 50,000-line high-frequency streaming monitor
 
 | Package | Responsibility |
 |---|---|
-| `github.com/genai-io/tui-go` | `App`, `Component`, `Node`, virtualized `List`, `ScrollView`, `Slot`, `VStack`/`HStack`, `Expand`/`Fixed`/`Clamp`/`When`, `Text`/`Rule`/`Spacer`/`Box`, `Overlay`, Selection, Search, Fullscreen & Inline renderers, plus `KeyEvent`/`MouseEvent`/`Size`/`Theme`/`Style` aliases |
+| `github.com/genai-io/tui-go` | `App`, `Component`, `Node`, four containers (`Box`, `VStack`/`HStack`, `ScrollView`, virtualized `List`), `Text`/`Rule`/`Spacer`, `Overlay`, Selection, Search, Fullscreen & Inline renderers, plus `KeyEvent`/`MouseEvent`/`Size`/`Theme`/`Style` aliases |
 | `github.com/genai-io/tui-go/widget` | `Editor` (multi-line, Undo/KillRing/History/Completer/IME), block-cached streaming `Markdown`, fuzzy `Select`, priority-dropping `StatusBar`, `Spinner`, Kitty/iTerm2 `Image` |
 | `github.com/genai-io/tui-go/ansi` | Grapheme-safe `Width`, `Strip`, `Truncate`, `Slice`, `Wrap`, `Composite`, `Highlight`, `OSC52`, `Hyperlink`/`LinkAt`, `PromptStartMarker`, `CursorMarker`, image encoders |
 | `github.com/genai-io/tui-go/term` | `Terminal`, Unix/fallback `TTY`, `InputDecoder` (Kitty/xterm keys, SGR mouse, paste, focus, OSC 11, Mode 2031), signals/suspend, in-memory `Headless` terminal |

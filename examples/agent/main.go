@@ -1,7 +1,7 @@
 // Command agent is a complete AI Agent CLI prototype demonstrating tui-go's
 // full feature set in ~160 lines:
 //   - Streaming Markdown + collapsible tool-call cards (historical mutation!)
-//   - Docked tui.Slot approval bar (transcript stays visible & scrollable)
+//   - Docked tui.Box approval bar (transcript stays visible & scrollable)
 //   - Command Palette overlay (Ctrl+P) with fuzzy search & IME cursor
 //   - Runtime Fullscreen <-> Inline toggle (Ctrl+T) & Dark <-> Light switch (Ctrl+D)
 //   - In-page search (Ctrl+F), selection + OSC 52 copy, OSC 133 prompt jumps
@@ -106,7 +106,7 @@ func main() {
 		}).Pad(1, 0),
 		tui.Spacer(1),
 	)
-	view := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
+	view := tui.Scroll(doc).PinBottom().Primary()
 	app := tui.New(tui.Options{ExitOutput: tui.ExitDumpTranscript})
 
 	var tools []*toolCard
@@ -132,7 +132,7 @@ func main() {
 	refreshStatus()
 
 	var ed *widget.Editor
-	var inputSlot *tui.Slot
+	var inputBox *tui.BoxView
 
 	streamReply := func(md *widget.Markdown, text string) {
 		go func() {
@@ -164,17 +164,17 @@ func main() {
 				tui.Spacer(1),
 			)
 
-			// Demonstrate docked Slot approval + collapsible tool card.
+			// Demonstrate docked Box approval + collapsible tool card.
 			if strings.Contains(strings.ToLower(prompt), "test") || strings.Contains(strings.ToLower(prompt), "run") {
 				card := &toolCard{name: "bash", command: "go test -race ./...", status: "running", expanded: true}
 				tools = append(tools, card)
 				doc.Append(card, tui.Spacer(1))
-				view.ScrollToEnd()
+				view.ScrollToBottom()
 
-				inputSlot.Set(&approvalBar{
+				inputBox.Set(&approvalBar{
 					command: card.command,
 					onDecide: func(approved bool) {
-						inputSlot.Set(ed)
+						inputBox.Set(ed)
 						reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
 						doc.Append(reply, tui.Spacer(1))
 						if !approved {
@@ -193,7 +193,7 @@ func main() {
 
 			reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
 			doc.Append(reply, tui.Spacer(1))
-			view.ScrollToEnd()
+			view.ScrollToBottom()
 			busy = true
 			spinner.SetLabel("Streaming reply…")
 			streamReply(reply, fmt.Sprintf(
@@ -202,7 +202,7 @@ func main() {
 			))
 		},
 	})
-	inputSlot = tui.NewSlot(ed)
+	inputBox = tui.Box(ed).Min(1).Max(8)
 
 	openPalette := func() {
 		var h *tui.OverlayHandle
@@ -246,20 +246,20 @@ func main() {
 			OnCancel: func() { h.Hide() },
 		})
 		h = app.ShowOverlay(
-			tui.Box(sel, tui.BoxOptions{Title: "Command Palette", Border: tui.BorderRounded, PadX: 1}),
+			tui.Box(sel).Title("Command Palette").Border(tui.BorderRounded).Pad(1, 0),
 			tui.OverlayOptions{Anchor: tui.AnchorCenter, Width: tui.Percent(60), MinWidth: 34, MaxWidth: 68, BackdropDim: true, OnBackdropClick: func() { h.Hide() }},
 		)
 	}
 
 	app.SetRoot(tui.VStack(
-		tui.Expand(view),
-		tui.When(func() bool { return busy }, tui.HStack(tui.Spacer(0), spinner)),
-		tui.Fixed(1, tui.Rule()),
-		tui.Clamp(1, 8, inputSlot),
-		tui.Fixed(1, tui.Rule()),
+		view.Fill(),
+		tui.HStack(tui.Spacer(0), spinner).When(func() bool { return busy }),
+		tui.Box(tui.Rule()).Fixed(1),
+		inputBox,
+		tui.Box(tui.Rule()).Fixed(1),
 		status,
 	))
-	app.SetFocus(inputSlot)
+	app.SetFocus(inputBox)
 
 	app.Bind("ctrl+c", app.Quit)
 	app.Bind("ctrl+p", openPalette)

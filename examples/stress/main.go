@@ -24,7 +24,7 @@ func main() {
 	live := tui.Text(" LIVE  │ warming up…")
 	doc.Append(live)
 
-	view := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
+	view := tui.Scroll(doc).PinBottom().Primary()
 
 	var (
 		paused    atomic.Bool
@@ -76,8 +76,8 @@ func main() {
 	})
 	app.SetRoot(tui.VStack(
 		header,
-		tui.Fixed(1, tui.Rule()),
-		tui.Expand(view),
+		tui.Box(tui.Rule()).Fixed(1),
+		view.Fill(),
 	))
 
 	app.Bind("ctrl+c", app.Quit)
@@ -86,8 +86,8 @@ func main() {
 		paused.Store(!paused.Load())
 		refreshHeader()
 	})
-	app.Bind("g", func() { view.ScrollToStart() })
-	app.Bind("G", func() { view.ScrollToEnd() })
+	app.Bind("g", func() { view.ScrollToTop() })
+	app.Bind("G", func() { view.ScrollToBottom() })
 	app.Bind("b", func() {
 		base := doc.Len()
 		for i := 0; i < 10000; i++ {
@@ -96,7 +96,7 @@ func main() {
 		live = tui.Text(" LIVE  │ burst complete, streaming…")
 		doc.Append(live)
 		totalRows.Store(int64(doc.Len()))
-		view.ScrollToEnd()
+		view.ScrollToBottom()
 		refreshHeader()
 	})
 

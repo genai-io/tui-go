@@ -62,11 +62,11 @@ func TestListSkipsUnchangedSubtreesInO1(t *testing.T) {
 	}
 }
 
-func TestSlotForwardsFocusKeysAndSwapsCleanly(t *testing.T) {
+func TestBoxForwardsFocusKeysAndSwapsCleanly(t *testing.T) {
 	ht := term.NewHeadless(40, 6)
 	ed1 := widget.NewEditor(widget.EditorOptions{Prompt: "1> "})
 	ed2 := widget.NewEditor(widget.EditorOptions{Prompt: "2> "})
-	slot := tui.NewSlot(ed1)
+	slot := tui.Box(ed1)
 
 	app := tui.New(tui.Options{Terminal: ht})
 	app.SetRoot(tui.VStack(tui.Text("header"), slot))
@@ -74,7 +74,7 @@ func TestSlotForwardsFocusKeysAndSwapsCleanly(t *testing.T) {
 	app.RenderNow()
 
 	if !ed1.Focused() || ed2.Focused() {
-		t.Fatalf("expected ed1 focused via slot")
+		t.Fatalf("expected ed1 focused via box")
 	}
 	app.DispatchEvent(tui.KeyEvent{Code: tui.KeyRune, Rune: 'a'})
 	if ed1.Text() != "a" {
@@ -92,11 +92,11 @@ func TestSlotForwardsFocusKeysAndSwapsCleanly(t *testing.T) {
 		t.Fatalf("ed2 text = %q, want b", ed2.Text())
 	}
 
-	// Clearing slot collapses to 0 rows cleanly.
+	// Clearing box collapses to 0 rows cleanly.
 	slot.Clear()
 	app.RenderNow()
 	if strings.Contains(strings.Join(ht.ScreenLines(), "\n"), "2>") {
-		t.Fatalf("expected cleared slot to render 0 rows")
+		t.Fatalf("expected cleared box to render 0 rows")
 	}
 }
 
@@ -122,7 +122,7 @@ func TestFullscreenLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 		doc.Append(nodes[i])
 	}
 
-	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
+	sv := tui.Scroll(doc).PinBottom().Primary()
 	editor := widget.NewEditor(widget.EditorOptions{Placeholder: "Ask…"})
 	footer := widget.NewStatusBar()
 	footer.SetLeft(func(th *tui.Theme) string { return th.Fg(th.Accent, "FULL") })
@@ -134,13 +134,13 @@ func TestFullscreenLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 
 	banner := tui.Text("WIDE BANNER")
 	dock := tui.VStack(
-		tui.Fixed(1, tui.Rule()),
-		tui.Clamp(1, 6, editor),
+		tui.Box(tui.Rule()).Fixed(1),
+		tui.Box(editor).Min(1).Max(6),
 		footer,
 	)
 	root := tui.VStack(
-		tui.WhenSize(func(vp tui.Size) bool { return vp.Height >= 12 }, banner),
-		tui.Expand(sv),
+		tui.Box(banner).WhenSize(func(vp tui.Size) bool { return vp.Height >= 12 }),
+		sv.Fill(),
 		dock,
 	)
 
@@ -173,8 +173,8 @@ func TestFullscreenLayoutScrollReuseAndNarrowScreen(t *testing.T) {
 	if nodes[0].renders != beforeRenders {
 		t.Fatalf("scroll-only render should not re-render nodes, renders=%d want %d", nodes[0].renders, beforeRenders)
 	}
-	if sv.FollowingEnd() {
-		t.Fatalf("scrolling up should disengage follow-end")
+	if sv.PinnedBottom() {
+		t.Fatalf("scrolling up should disengage pin-bottom")
 	}
 
 	// Narrow + tall resize: banner appears, footer drops lower-priority segments cleanly.
@@ -198,7 +198,7 @@ func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 	mainEditor := widget.NewEditor(widget.EditorOptions{Prompt: "❭ "})
 
 	root := tui.VStack(
-		tui.Expand(bg),
+		tui.Box(bg).Fill(),
 		mainEditor,
 	)
 
@@ -225,7 +225,7 @@ func TestOverlayCompositingFocusRestoreAndIMECursor(t *testing.T) {
 			handle.Hide()
 		},
 	})
-	modal := tui.Box(sel, tui.BoxOptions{Title: "Commands", Border: tui.BorderRounded, PadX: 1})
+	modal := tui.Box(sel).Title("Commands").Border(tui.BorderRounded).Pad(1, 0)
 	handle = app.ShowOverlay(modal, tui.OverlayOptions{
 		Anchor:    tui.AnchorCenter,
 		Width:     tui.Percent(70),
@@ -312,8 +312,8 @@ func TestFullscreenSelectionCopyScrollbarDragAndSearch(t *testing.T) {
 			doc.Append(tui.Text(fmt.Sprintf("line-%02d ordinary content", i)))
 		}
 	}
-	sv := tui.Scroll(doc, tui.PrimaryScroll, tui.WithScrollbar(tui.ScrollbarAlways))
-	root := tui.VStack(tui.Expand(sv))
+	sv := tui.Scroll(doc).Primary().Scrollbar(tui.ScrollbarAlways)
+	root := tui.VStack(sv.Fill())
 
 	var copied string
 	app := tui.New(tui.Options{
@@ -386,8 +386,8 @@ func TestOSC8ClickPromptJumpAndSelectionEdgeScroll(t *testing.T) {
 			doc.Append(tui.Text(fmt.Sprintf("body row %02d", i)))
 		}
 	}
-	sv := tui.Scroll(doc, tui.PrimaryScroll, tui.WithScrollbar(tui.ScrollbarHidden))
-	root := tui.VStack(tui.Expand(sv))
+	sv := tui.Scroll(doc).Primary().Scrollbar(tui.ScrollbarHidden)
+	root := tui.VStack(sv.Fill())
 
 	var openedURL string
 	app := tui.New(tui.Options{
@@ -449,7 +449,7 @@ func TestOverlayMaxWidthBackdropDimAndOutsideClick(t *testing.T) {
 	app.SetRoot(tui.Text("background transcript line"))
 
 	dismissed := false
-	modal := tui.Box(tui.Text("Modal"), tui.BoxOptions{Border: tui.BorderRounded})
+	modal := tui.Box(tui.Text("Modal")).Border(tui.BorderRounded)
 	handle := app.ShowOverlay(modal, tui.OverlayOptions{
 		Anchor:          tui.AnchorCenter,
 		Width:           tui.Percent(80),
@@ -515,5 +515,57 @@ func TestRenderersStripStrayCarriageReturnFromLines(t *testing.T) {
 		if !strings.Contains(ht.ScreenLines()[0], "prefix-keptOVERWRITE") {
 			t.Fatalf("mode %v failed to strip stray CR from rendered line: %q", mode, ht.ScreenLines()[0])
 		}
+	}
+}
+
+func TestUnifiedContainerLayoutConstraints(t *testing.T) {
+	ht := term.NewHeadless(40, 8)
+	doc := tui.NewList()
+	for i := 0; i < 12; i++ {
+		doc.Append(tui.Text(fmt.Sprintf("row-%02d", i)))
+	}
+
+	view := tui.Scroll(doc).PinBottom().Primary()
+	prompt := tui.Box()
+	footer := tui.Text("FOOTER")
+	dock := tui.VStack(
+		prompt.When(prompt.Active),
+		tui.Box(tui.Rule()).Fixed(1),
+		tui.Box(footer).Min(1),
+	).Min(1)
+
+	app := tui.New(tui.Options{Terminal: ht})
+	app.SetRoot(tui.VStack(view.Fill(), dock))
+	app.RenderNow()
+
+	if !view.PinnedBottom() {
+		t.Fatalf("expected ScrollView pinned to bottom")
+	}
+	screen := strings.Join(ht.ScreenLines(), "\n")
+	if !strings.Contains(screen, "row-11") || !strings.Contains(screen, "FOOTER") {
+		t.Fatalf("expected pinned tail and footer on screen:\n%s", screen)
+	}
+
+	// Dynamic swap via Box.Set + border styling.
+	prompt.Set(tui.Box(tui.Text("APPROVE?")).Border(tui.BorderRounded).Title("Confirm"))
+	app.RequestRender()
+	app.RenderNow()
+	withPrompt := strings.Join(ht.ScreenLines(), "\n")
+	if !strings.Contains(withPrompt, "Confirm") || !strings.Contains(withPrompt, "APPROVE?") {
+		t.Fatalf("expected bordered prompt mounted via Box.Set:\n%s", withPrompt)
+	}
+
+	// ScrollToTop / ScrollToBottom round-trip.
+	view.ScrollToTop()
+	app.RequestRender()
+	app.RenderNow()
+	if view.PinnedBottom() || view.ScrollTop() != 0 {
+		t.Fatalf("ScrollToTop failed: top=%d pinned=%v", view.ScrollTop(), view.PinnedBottom())
+	}
+	view.ScrollToBottom()
+	app.RequestRender()
+	app.RenderNow()
+	if !view.PinnedBottom() {
+		t.Fatalf("ScrollToBottom should re-engage PinBottom")
 	}
 }

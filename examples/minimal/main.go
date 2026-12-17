@@ -17,7 +17,7 @@ func main() {
 		tui.Text("Welcome to tui-go — type a message and press Enter (Ctrl+F search · Ctrl+C quit)").Pad(1, 0),
 		tui.Spacer(1),
 	)
-	view := tui.Scroll(doc, tui.FollowEnd)
+	view := tui.Scroll(doc).PinBottom()
 	app := tui.New(tui.Options{ExitOutput: tui.ExitDumpTranscript})
 
 	var ed *widget.Editor
@@ -35,7 +35,7 @@ func main() {
 
 			reply := widget.NewMarkdown(widget.MarkdownOptions{PadX: 1})
 			doc.Append(reply, tui.Spacer(1))
-			view.ScrollToEnd()
+			view.ScrollToBottom()
 
 			go func() {
 				chunks := []string{
@@ -53,10 +53,10 @@ func main() {
 	})
 
 	app.SetRoot(tui.VStack(
-		tui.Expand(view),
-		tui.Fixed(1, tui.Rule()),
-		tui.Clamp(1, 6, ed),
-		tui.Fixed(1, tui.Rule()),
+		view.Fill(),
+		tui.Box(tui.Rule()).Fixed(1),
+		tui.Box(ed).Min(1).Max(6),
+		tui.Box(tui.Rule()).Fixed(1),
 	))
 	app.SetFocus(ed)
 	app.Bind("ctrl+c", app.Quit)

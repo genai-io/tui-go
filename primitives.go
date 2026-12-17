@@ -155,21 +155,16 @@ func (r *RuleView) Render(ctx RenderContext, width int) []string {
 type BorderStyle uint8
 
 const (
-	BorderRounded BorderStyle = iota
+	BorderNone BorderStyle = iota
+	BorderRounded
 	BorderSingle
-	BorderNone
 )
 
-// BoxOptions configures a BoxView container.
-type BoxOptions struct {
-	Title  string
-	Border BorderStyle
-	PadX   int
-	PadY   int
-}
-
-// BoxView frames a single child component with optional border, title, and
-// padding, forwarding focus, key, paste, and mouse events to the inner child.
+// BoxView is the universal single-child container. By default it has no border
+// or padding (collapsing to zero rows when empty) and carries layout constraints
+// (.Fill, .Fixed, .Min, .Max, .Shrink, .When, .WhenSize), dynamic child swapping
+// (.Set, .Clear, .Active, .Current), and optional frame styling (.Border, .Title,
+// .Pad), forwarding focus, key, paste, mouse, and invalidation to its child.
 type BoxView struct {
 	child   Component
 	title   string
@@ -177,63 +172,168 @@ type BoxView struct {
 	padX    int
 	padY    int
 	focused bool
+	layout  layoutProps
 }
 
-// Box wraps child in a styled BoxView.
-func Box(child Component, opts BoxOptions) *BoxView {
-	return &BoxView{
-		child:  child,
-		title:  opts.Title,
-		border: opts.Border,
-		padX:   max(0, opts.PadX),
-		padY:   max(0, opts.PadY),
+// Box creates a BoxView optionally wrapping an initial child component.
+func Box(child ...Component) *BoxView {
+	b := &BoxView{}
+	if len(child) > 0 {
+		b.child = child[0]
+	}
+	return b
+}
+
+// Border sets the BoxView's frame border style.
+func (b *BoxView) Border(style BorderStyle) *BoxView { b.border = style; return b }
+
+// Title sets the header title displayed along the top border.
+func (b *BoxView) Title(title string) *BoxView { b.title = title; return b }
+
+// Pad configures horizontal and vertical inner padding in cells/rows.
+func (b *BoxView) Pad(x, y int) *BoxView {
+	b.padX = max(0, x)
+	b.padY = max(0, y)
+	return b
+}
+
+// Fill marks this BoxView to fill remaining space along its parent Stack's main axis.
+func (b *BoxView) Fill() *BoxView { b.layout.setFill(1); return b }
+
+// FillWeight marks this BoxView to fill remaining space with the given relative weight.
+func (b *BoxView) FillWeight(weight int) *BoxView { b.layout.setFill(weight); return b }
+
+// Fixed locks this BoxView to an exact main-axis size of n rows (VStack) or columns (HStack).
+func (b *BoxView) Fixed(n int) *BoxView { b.layout.setFixed(n); return b }
+
+// Min sets this BoxView's minimum main-axis size.
+func (b *BoxView) Min(n int) *BoxView { b.layout.setMin(n); return b }
+
+// Max sets this BoxView's maximum main-axis size.
+func (b *BoxView) Max(n int) *BoxView { b.layout.setMax(n); return b }
+
+// Shrink sets this BoxView's shrink weight when its parent runs out of space.
+func (b *BoxView) Shrink(weight int) *BoxView { b.layout.setShrink(weight); return b }
+
+// When conditionally includes this BoxView in its parent only while cond() returns true.
+func (b *BoxView) When(cond func() bool) *BoxView {
+	if cond != nil {
+		b.layout.addVisible(func(Size) bool { return cond() })
+	}
+	return b
+}
+
+// WhenSize conditionally includes this BoxView in its parent based on viewport Size.
+func (b *BoxView) WhenSize(cond func(Size) bool) *BoxView {
+	b.layout.addVisible(cond)
+	return b
+}
+
+func (b *BoxView) layoutItem() layoutProps { return b.layout }
+
+func (b *BoxView) isTransparent() bool {
+	return b.border == BorderNone && b.padX == 0 && b.padY == 0
+}
+
+// Active reports whether the BoxView currently holds a non-nil child.
+func (b *BoxView) Active() bool { return b.child != nil }
+
+// Current returns the currently mounted child component, or nil.
+func (b *BoxView) Current() Component { return b.child }
+
+// Set replaces the mounted child component, transferring focus state cleanly.
+func (b *BoxView) Set(comp Component) {
+	if b.child == comp {
+		return
+	}
+	if b.child != nil {
+		if f, ok := b.child.(Focusable); ok {
+			f.SetFocused(false)
+		}
+	}
+	b.child = comp
+	if b.child != nil {
+		if f, ok := b.child.(Focusable); ok {
+			f.SetFocused(b.focused)
+		}
 	}
 }
 
-func (b *BoxView) SetTitle(title string) { b.title = title }
-func (b *BoxView) Children() []Component { return []Component{b.child} }
-func (b *BoxView) Focused() bool         { return b.focused }
+// Clear removes the current child component.
+func (b *BoxView) Clear() { b.Set(nil) }
+
+func (b *BoxView) Children() []Component {
+	if b.child == nil {
+		return nil
+	}
+	return []Component{b.child}
+}
+
+func (b *BoxView) Invalidate() {
+	if b.child != nil {
+		InvalidateTree(b.child)
+	}
+}
+
+func (b *BoxView) Focused() bool { return b.focused }
 
 func (b *BoxView) SetFocused(focused bool) {
 	b.focused = focused
-	if f, ok := b.child.(Focusable); ok {
-		f.SetFocused(focused)
+	if b.child != nil {
+		if f, ok := b.child.(Focusable); ok {
+			f.SetFocused(focused)
+		}
 	}
 }
 
 func (b *BoxView) HandleKey(e KeyEvent) bool {
-	if kh, ok := b.child.(KeyHandler); ok {
-		return kh.HandleKey(e)
+	if b.child != nil {
+		if kh, ok := b.child.(KeyHandler); ok {
+			return kh.HandleKey(e)
+		}
 	}
 	return false
 }
 
 func (b *BoxView) HandlePaste(e PasteEvent) bool {
-	if ph, ok := b.child.(PasteHandler); ok {
-		return ph.HandlePaste(e)
+	if b.child != nil {
+		if ph, ok := b.child.(PasteHandler); ok {
+			return ph.HandlePaste(e)
+		}
 	}
 	return false
 }
 
 func (b *BoxView) HandleMouse(e MouseEvent) MouseResult {
-	if mh, ok := b.child.(MouseHandler); ok {
-		insetX := b.padX
-		insetY := b.padY
-		if b.border != BorderNone {
-			insetX++
-			insetY++
+	if b.child != nil {
+		if mh, ok := b.child.(MouseHandler); ok {
+			insetX := b.padX
+			insetY := b.padY
+			if b.border != BorderNone {
+				insetX++
+				insetY++
+			}
+			if insetX == 0 && insetY == 0 {
+				return mh.HandleMouse(e)
+			}
+			local := e
+			local.X -= insetX
+			local.Y -= insetY
+			local.Width = max(0, e.Width-2*insetX)
+			local.Height = max(0, e.Height-2*insetY)
+			return mh.HandleMouse(local)
 		}
-		local := e
-		local.X -= insetX
-		local.Y -= insetY
-		local.Width = max(0, e.Width-2*insetX)
-		local.Height = max(0, e.Height-2*insetY)
-		return mh.HandleMouse(local)
 	}
 	return MouseResult{}
 }
 
 func (b *BoxView) Render(ctx RenderContext, width int) []string {
+	if b.isTransparent() {
+		if b.child == nil {
+			return nil
+		}
+		return b.child.Render(ctx, width)
+	}
 	th := ctx.ThemeOrDefault()
 	hasBorder := b.border != BorderNone && width >= 4
 	borderCols := 0

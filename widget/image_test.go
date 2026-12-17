@@ -118,7 +118,7 @@ func TestImageDirectKittyAndITerm2ThroughEngine(t *testing.T) {
 			}
 
 			// Show an overlay on top of the image and verify it renders cleanly without panic or corruption.
-			ov := tui.Box(tui.Text("Modal Dialog"), tui.BoxOptions{Border: tui.BorderRounded})
+			ov := tui.Box(tui.Text("Modal Dialog")).Border(tui.BorderRounded)
 			eng.ShowOverlay(ov, tui.OverlayOptions{Anchor: tui.AnchorCenter, Width: tui.Cells(24)})
 			eng.RenderNow()
 			if !strings.Contains(strings.Join(ht.ScreenLines(), "\n"), "Modal Dialog") {

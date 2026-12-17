@@ -16,13 +16,13 @@ Use one canonical term per concept everywhere:
 | Render output | `[]string` (read-only rows) | `Lines`, `Items`, `Buffer` |
 | Per-component cache & dirty | `Node` (`n.Cache(...)`, `n.Changed()`) | `Cache`, `Dirty()`, `Touch()` |
 | Virtualized vertical list | `List` (`NewList`, `Append`, `Remove`, `Clear`) | `Container`, `Document` |
-| Dynamic swappable mount | `Slot` (`NewSlot`, `Set`, `Clear`) | `PromptSlot`, `Holder` |
-| Layout stack & intent | `VStack`, `HStack`, `Expand`, `Fixed`, `Clamp`, `Shrink`, `When`, `WhenSize` | `Flex`, `Basis`, `Grow` |
-| Scroll container | `ScrollView` (`Scroll(child, FollowEnd, PrimaryScroll)`) | `Viewport`, `Scroller` |
+| Universal single-child container | `Box` (`tui.Box(child...)`, `.Fill`/`.Fixed`/`.Min`/`.Max`/`.When`, `.Set`/`.Clear`, `.Border`/`.Title`/`.Pad`) | `Slot`, `Item`, `Holder`, `BoxOptions` |
+| Multi-child linear container | `VStack`, `HStack` (`.Gap`, `.Align`, `.Fill`, `.Fixed`, `.Min`, `.Max`, `.Shrink`, `.When`, `.WhenSize`) | `Flex`, `Basis`, `Grow`, `Expand`, `Clamp` |
+| Scroll container | `ScrollView` (`tui.Scroll(child).PinBottom().Primary().Scrollbar(...)`) | `Viewport`, `Scroller`, `FollowEnd`, `PrimaryScroll` |
 | Responsive overlay length | `Length` (`Cells`, `Percent`) | `Fixed` (reserved for layout) |
 | Config structs / option funcs | `<Type>Options`, `<Type>Option` | `Cfg`, `Params`, `Opt` |
 | UI-thread cross-goroutine call | `App.Update(func())` | `Post`, `Send`, `Invoke` |
-| Focus / visibility getters | `Focused()`, `Hidden()`, `FollowingEnd()`, `Active()` | `IsFocused()`, `GetHidden()` |
+| Focus / visibility getters | `Focused()`, `Hidden()`, `PinnedBottom()`, `Active()` | `IsFocused()`, `GetHidden()`, `FollowingEnd()` |
 | Selector widget | `widget.Select` (`NewSelect`, `SelectOptions`) | `SelectList`, `Picker` |
 
 ### Rules by Level
@@ -30,7 +30,7 @@ Use one canonical term per concept everywhere:
 1. **Directories & Packages**
    - Short, lowercase, singular nouns (`ansi`, `term`, `theme`, `widget`).
    - Acyclic dependencies: `ansi` -> `term` / `theme` -> root `tui` -> `widget` -> `examples`.
-   - Root `tui` re-exports high-frequency type aliases (`KeyEvent`, `MouseEvent`, `Size`, `Theme`, `Style`) and basic layout/typography primitives (`Text`, `Rule`, `Spacer`, `Box`, `Slot`) so apps normally import only `tui` and `tui/widget`.
+   - Root `tui` re-exports high-frequency type aliases (`KeyEvent`, `MouseEvent`, `Size`, `Theme`, `Style`) and basic layout/typography primitives (`Text`, `Rule`, `Spacer`, `Box`) so apps normally import only `tui` and `tui/widget`.
 2. **Types & Interfaces**
    - Small, orthogonal interfaces: `Component`, `Invalidator`, `KeyHandler`, `PasteHandler`, `MouseHandler`, `Focusable`, `ChildHolder`, `LayoutProvider`.
    - Zero-value-safe `Options` structs (no `*bool` pointer fields).

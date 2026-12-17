@@ -61,29 +61,6 @@ const (
 	ScrollbarHidden
 )
 
-// ScrollOption configures a ScrollView created with Scroll().
-type ScrollOption func(*ScrollView)
-
-// FollowEnd keeps the ScrollView pinned to the bottom as content grows,
-// releasing automatically when the user scrolls upward.
-var FollowEnd ScrollOption = func(s *ScrollView) {
-	s.follow = true
-	s.followingEnd = true
-}
-
-// PrimaryScroll marks this ScrollView as the primary document for page-up/down,
-// selection, search, and prompt-jumping when multiple ScrollViews exist.
-var PrimaryScroll ScrollOption = func(s *ScrollView) {
-	s.primary = true
-}
-
-// WithScrollbar configures scrollbar visibility on a ScrollView.
-func WithScrollbar(mode ScrollbarMode) ScrollOption {
-	return func(s *ScrollView) {
-		s.scrollbar = mode
-	}
-}
-
 // ScrollbarGeometry describes a rendered scrollbar's screen geometry so both
 // painting and mouse drag hit-testing share one exact calculation.
 type ScrollbarGeometry struct {
@@ -96,29 +73,79 @@ type ScrollbarGeometry struct {
 }
 
 // ScrollView hosts a vertically scrollable child component within a bounded
-// viewport, supporting follow-end mode, O(viewport) virtualized List rendering,
-// and an interactive right-edge scrollbar.
+// viewport, supporting pin-to-bottom mode, O(viewport) virtualized List
+// rendering, an interactive right-edge scrollbar, and container layout constraints.
 type ScrollView struct {
 	child          Component
-	follow         bool
+	pinBottom      bool
 	primary        bool
 	scrollbar      ScrollbarMode
 	scrollTop      int
 	contentHeight  int
 	viewportHeight int
-	followingEnd   bool
+	pinnedBottom   bool
+	layout         layoutProps
 }
 
-// Scroll wraps child in a ScrollView configured with optional ScrollOptions.
-func Scroll(child Component, opts ...ScrollOption) *ScrollView {
-	s := &ScrollView{child: child}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(s)
-		}
+// Scroll wraps child in a vertically scrollable ScrollView.
+func Scroll(child Component) *ScrollView {
+	return &ScrollView{child: child}
+}
+
+// PinBottom keeps the ScrollView pinned to the bottom as content grows,
+// releasing automatically when the user scrolls upward and re-pinning on return.
+func (s *ScrollView) PinBottom() *ScrollView {
+	s.pinBottom = true
+	s.pinnedBottom = true
+	return s
+}
+
+// Primary marks this ScrollView as the primary document for page-up/down,
+// selection, search, and prompt-jumping when multiple ScrollViews exist.
+func (s *ScrollView) Primary() *ScrollView {
+	s.primary = true
+	return s
+}
+
+// Scrollbar configures scrollbar visibility on this ScrollView.
+func (s *ScrollView) Scrollbar(mode ScrollbarMode) *ScrollView {
+	s.scrollbar = mode
+	return s
+}
+
+// Fill marks this ScrollView to fill remaining space along its parent Stack's main axis.
+func (s *ScrollView) Fill() *ScrollView { s.layout.setFill(1); return s }
+
+// FillWeight marks this ScrollView to fill remaining space with the given relative weight.
+func (s *ScrollView) FillWeight(weight int) *ScrollView { s.layout.setFill(weight); return s }
+
+// Fixed locks this ScrollView to an exact main-axis size of n rows or columns.
+func (s *ScrollView) Fixed(n int) *ScrollView { s.layout.setFixed(n); return s }
+
+// Min sets this ScrollView's minimum main-axis size.
+func (s *ScrollView) Min(n int) *ScrollView { s.layout.setMin(n); return s }
+
+// Max sets this ScrollView's maximum main-axis size.
+func (s *ScrollView) Max(n int) *ScrollView { s.layout.setMax(n); return s }
+
+// Shrink sets this ScrollView's shrink weight when its parent runs out of space.
+func (s *ScrollView) Shrink(weight int) *ScrollView { s.layout.setShrink(weight); return s }
+
+// When conditionally includes this ScrollView in its parent only while cond() returns true.
+func (s *ScrollView) When(cond func() bool) *ScrollView {
+	if cond != nil {
+		s.layout.addVisible(func(Size) bool { return cond() })
 	}
 	return s
 }
+
+// WhenSize conditionally includes this ScrollView in its parent based on viewport Size.
+func (s *ScrollView) WhenSize(cond func(Size) bool) *ScrollView {
+	s.layout.addVisible(cond)
+	return s
+}
+
+func (s *ScrollView) layoutItem() layoutProps { return s.layout }
 
 func (s *ScrollView) Child() Component      { return s.child }
 func (s *ScrollView) Children() []Component { return []Component{s.child} }
@@ -129,13 +156,11 @@ func (s *ScrollView) LayoutNode() LayoutNode {
 func (s *ScrollView) ScrollTop() int      { return s.scrollTop }
 func (s *ScrollView) ViewportHeight() int { return s.viewportHeight }
 func (s *ScrollView) ContentHeight() int  { return s.contentHeight }
-func (s *ScrollView) FollowingEnd() bool  { return s.followingEnd }
+func (s *ScrollView) PinnedBottom() bool  { return s.pinnedBottom }
 
 func (s *ScrollView) MaxScrollTop() int {
 	return max(0, s.contentHeight-s.viewportHeight)
 }
-
-func (s *ScrollView) SetScrollbar(mode ScrollbarMode) { s.scrollbar = mode }
 
 func (s *ScrollView) showScrollbar() bool {
 	switch s.scrollbar {
@@ -163,8 +188,8 @@ func (s *ScrollView) ScrollTo(top int) {
 	maxTop := s.MaxScrollTop()
 	clamped := clampInt(top, 0, maxTop)
 	s.scrollTop = clamped
-	if s.follow {
-		s.followingEnd = clamped >= maxTop
+	if s.pinBottom {
+		s.pinnedBottom = clamped >= maxTop
 	}
 }
 
@@ -176,15 +201,17 @@ func (s *ScrollView) ScrollBy(delta int) int {
 	return s.scrollTop - before
 }
 
-func (s *ScrollView) ScrollToStart() {
+// ScrollToTop jumps to the top of the ScrollView.
+func (s *ScrollView) ScrollToTop() {
 	s.scrollTop = 0
-	s.followingEnd = false
+	s.pinnedBottom = false
 }
 
-func (s *ScrollView) ScrollToEnd() {
+// ScrollToBottom jumps to the bottom of the ScrollView and re-engages PinBottom if enabled.
+func (s *ScrollView) ScrollToBottom() {
 	s.scrollTop = s.MaxScrollTop()
-	if s.follow {
-		s.followingEnd = true
+	if s.pinBottom {
+		s.pinnedBottom = true
 	}
 }
 
@@ -192,7 +219,7 @@ func (s *ScrollView) updateGeometry(contentHeight, viewportHeight int) {
 	s.contentHeight = max(0, contentHeight)
 	s.viewportHeight = max(0, viewportHeight)
 	maxTop := s.MaxScrollTop()
-	if s.follow && s.followingEnd {
+	if s.pinBottom && s.pinnedBottom {
 		s.scrollTop = maxTop
 	} else {
 		s.scrollTop = clampInt(s.scrollTop, 0, maxTop)

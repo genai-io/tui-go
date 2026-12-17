@@ -19,9 +19,9 @@ func benchmarkStreamingLines(b *testing.B, count int) {
 	live := tui.Text("streaming: ")
 	doc.Append(live)
 
-	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
+	sv := tui.Scroll(doc).PinBottom().Primary()
 	editor := widget.NewEditor(widget.EditorOptions{Placeholder: "Ask…"})
-	root := tui.VStack(tui.Expand(sv), editor)
+	root := tui.VStack(sv.Fill(), editor)
 
 	app := tui.New(tui.Options{Terminal: ht})
 	app.SetRoot(root)
@@ -42,8 +42,8 @@ func benchmarkScrollLines(b *testing.B, count int) {
 	for i := 0; i < count; i++ {
 		doc.Append(tui.Text(fmt.Sprintf("line %05d: steady historical transcript row", i)))
 	}
-	sv := tui.Scroll(doc, tui.FollowEnd, tui.PrimaryScroll)
-	root := tui.VStack(tui.Expand(sv))
+	sv := tui.Scroll(doc).PinBottom().Primary()
+	root := tui.VStack(sv.Fill())
 
 	app := tui.New(tui.Options{Terminal: ht})
 	app.SetRoot(root)

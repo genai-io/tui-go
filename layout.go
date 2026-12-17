@@ -18,8 +18,7 @@ const (
 	AlignEnd
 )
 
-type flexItem struct {
-	comp      Component
+type layoutProps struct {
 	basis     int
 	hasBasis  bool
 	grow      int
@@ -28,6 +27,64 @@ type flexItem struct {
 	minSize   int
 	maxSize   int
 	visible   func(Size) bool
+}
+
+func (p *layoutProps) setFill(weight int) {
+	p.basis = 0
+	p.hasBasis = true
+	p.grow = max(1, weight)
+	if !p.hasShrink {
+		p.shrink = 1
+		p.hasShrink = true
+	}
+	if p.minSize == 0 {
+		p.minSize = 1
+	}
+}
+
+func (p *layoutProps) setFixed(n int) {
+	sz := max(0, n)
+	p.basis = sz
+	p.hasBasis = true
+	p.grow = 0
+	p.shrink = 0
+	p.hasShrink = true
+	p.minSize = sz
+	p.maxSize = sz
+}
+
+func (p *layoutProps) setMin(n int) {
+	p.minSize = max(0, n)
+}
+
+func (p *layoutProps) setMax(n int) {
+	p.maxSize = max(0, n)
+}
+
+func (p *layoutProps) setShrink(weight int) {
+	p.shrink = max(0, weight)
+	p.hasShrink = true
+}
+
+func (p *layoutProps) addVisible(cond func(Size) bool) {
+	if cond == nil {
+		return
+	}
+	if p.visible == nil {
+		p.visible = cond
+		return
+	}
+	prev := p.visible
+	p.visible = func(vp Size) bool { return prev(vp) && cond(vp) }
+}
+
+type layoutItemProvider interface {
+	layoutItem() layoutProps
+}
+
+type flexItem struct {
+	comp Component
+	layoutProps
 }
 
 func (f flexItem) effectiveShrink() int {
@@ -44,119 +101,12 @@ func (f flexItem) effectiveMax() int {
 	return max(f.minSize, f.maxSize)
 }
 
-type flexWrapped struct {
-	item flexItem
-}
-
-func (w *flexWrapped) Render(ctx RenderContext, width int) []string {
-	if w.item.comp == nil {
-		return nil
+func resolveFlexItem(c Component) flexItem {
+	item := flexItem{comp: c}
+	if p, ok := c.(layoutItemProvider); ok {
+		item.layoutProps = p.layoutItem()
 	}
-	if w.item.visible != nil && !w.item.visible(ctx.Viewport) {
-		return nil
-	}
-	return w.item.comp.Render(ctx, width)
-}
-
-func (w *flexWrapped) Children() []Component {
-	if w.item.comp == nil {
-		return nil
-	}
-	return []Component{w.item.comp}
-}
-
-func (w *flexWrapped) Invalidate() {
-	if w.item.comp != nil {
-		InvalidateTree(w.item.comp)
-	}
-}
-
-func unwrapFlex(c Component) flexItem {
-	if w, ok := c.(*flexWrapped); ok {
-		return w.item
-	}
-	return flexItem{comp: c}
-}
-
-func wrapFlex(c Component, mutate func(*flexItem)) Component {
-	item := unwrapFlex(c)
-	mutate(&item)
-	return &flexWrapped{item: item}
-}
-
-// Expand marks c to fill remaining space along its parent Stack's main axis.
-func Expand(c Component) Component {
-	return ExpandWeight(c, 1)
-}
-
-// ExpandWeight marks c to fill remaining space with the given relative weight.
-func ExpandWeight(c Component, weight int) Component {
-	return wrapFlex(c, func(f *flexItem) {
-		f.basis = 0
-		f.hasBasis = true
-		f.grow = max(1, weight)
-		if !f.hasShrink {
-			f.shrink = 1
-			f.hasShrink = true
-		}
-		if f.minSize == 0 {
-			f.minSize = 1
-		}
-	})
-}
-
-// Fixed locks c to an exact main-axis size of n rows (VStack) or columns (HStack).
-func Fixed(n int, c Component) Component {
-	sz := max(0, n)
-	return wrapFlex(c, func(f *flexItem) {
-		f.basis = sz
-		f.hasBasis = true
-		f.grow = 0
-		f.shrink = 0
-		f.hasShrink = true
-		f.minSize = sz
-		f.maxSize = sz
-	})
-}
-
-// Clamp bounds c's main-axis size to [minSize, maxSize]. A maxSize <= 0 leaves
-// the upper bound unconstrained.
-func Clamp(minSize, maxSize int, c Component) Component {
-	return wrapFlex(c, func(f *flexItem) {
-		f.minSize = max(0, minSize)
-		f.maxSize = max(0, maxSize)
-	})
-}
-
-// Shrink sets c's shrink weight when the parent Stack runs out of space.
-func Shrink(weight int, c Component) Component {
-	return wrapFlex(c, func(f *flexItem) {
-		f.shrink = max(0, weight)
-		f.hasShrink = true
-	})
-}
-
-// When conditionally includes c in a Stack only while cond() returns true.
-func When(cond func() bool, c Component) Component {
-	if cond == nil {
-		return c
-	}
-	return WhenSize(func(Size) bool { return cond() }, c)
-}
-
-// WhenSize conditionally includes c in a Stack based on the current viewport Size.
-func WhenSize(cond func(Size) bool, c Component) Component {
-	if cond == nil {
-		return c
-	}
-	return wrapFlex(c, func(f *flexItem) {
-		prev := f.visible
-		if prev == nil {
-			f.visible = cond
-		} else {
-			f.visible = func(vp Size) bool { return prev(vp) && cond(vp) }
-		}
-	})
+	return item
 }
 
 type layoutKind uint8
@@ -169,11 +119,11 @@ const (
 
 // LayoutNode describes a layout container to the Flex layout solver.
 type LayoutNode struct {
-	kind   layoutKind
-	items  []flexItem
-	gap    int
-	align  Align
-	scroll *ScrollView
+	kind     layoutKind
+	children []Component
+	gap      int
+	align    Align
+	scroll   *ScrollView
 }
 
 // LayoutProvider is implemented by layout containers (Stack, ScrollView).
@@ -182,13 +132,14 @@ type LayoutProvider interface {
 }
 
 // Stack lays out child components vertically (VStack) or horizontally (HStack)
-// using natural content sizing by default and intent wrappers (Expand, Clamp,
-// Fixed, Shrink, When) where needed.
+// using natural content sizing by default and container constraints (.Fill,
+// .Fixed, .Min, .Max, .Shrink, .When, .WhenSize) where needed.
 type Stack struct {
 	vertical bool
-	items    []flexItem
+	children []Component
 	gap      int
 	align    Align
+	layout   layoutProps
 }
 
 // VStack creates a vertical Stack.
@@ -205,37 +156,61 @@ func HStack(children ...Component) *Stack {
 	return s
 }
 
-func (s *Stack) Gap(gap int) *Stack    { s.gap = max(0, gap); return s }
-func (s *Stack) Align(a Align) *Stack  { s.align = a; return s }
-func (s *Stack) Clear()                { s.items = s.items[:0] }
+func (s *Stack) Gap(gap int) *Stack   { s.gap = max(0, gap); return s }
+func (s *Stack) Align(a Align) *Stack { s.align = a; return s }
+func (s *Stack) Clear()               { s.children = s.children[:0] }
 func (s *Stack) Add(items ...Component) {
 	for _, c := range items {
-		if c == nil {
-			continue
-		}
-		item := unwrapFlex(c)
-		if item.comp != nil {
-			s.items = append(s.items, item)
+		if c != nil {
+			s.children = append(s.children, c)
 		}
 	}
 }
+
+// Fill marks this Stack to fill remaining space along its parent Stack's main axis.
+func (s *Stack) Fill() *Stack { s.layout.setFill(1); return s }
+
+// FillWeight marks this Stack to fill remaining space with the given relative weight.
+func (s *Stack) FillWeight(weight int) *Stack { s.layout.setFill(weight); return s }
+
+// Fixed locks this Stack to an exact main-axis size of n rows (VStack) or columns (HStack).
+func (s *Stack) Fixed(n int) *Stack { s.layout.setFixed(n); return s }
+
+// Min sets this Stack's minimum main-axis size.
+func (s *Stack) Min(n int) *Stack { s.layout.setMin(n); return s }
+
+// Max sets this Stack's maximum main-axis size.
+func (s *Stack) Max(n int) *Stack { s.layout.setMax(n); return s }
+
+// Shrink sets this Stack's shrink weight when its parent runs out of space.
+func (s *Stack) Shrink(weight int) *Stack { s.layout.setShrink(weight); return s }
+
+// When conditionally includes this Stack in its parent only while cond() returns true.
+func (s *Stack) When(cond func() bool) *Stack {
+	if cond != nil {
+		s.layout.addVisible(func(Size) bool { return cond() })
+	}
+	return s
+}
+
+// WhenSize conditionally includes this Stack in its parent based on viewport Size.
+func (s *Stack) WhenSize(cond func(Size) bool) *Stack {
+	s.layout.addVisible(cond)
+	return s
+}
+
+func (s *Stack) layoutItem() layoutProps { return s.layout }
 
 func (s *Stack) LayoutNode() LayoutNode {
 	kind := layoutHStack
 	if s.vertical {
 		kind = layoutVStack
 	}
-	return LayoutNode{kind: kind, items: s.items, gap: s.gap, align: s.align}
+	return LayoutNode{kind: kind, children: s.children, gap: s.gap, align: s.align}
 }
 
 func (s *Stack) Children() []Component {
-	out := make([]Component, 0, len(s.items))
-	for _, it := range s.items {
-		if it.comp != nil {
-			out = append(out, it.comp)
-		}
-	}
-	return out
+	return s.children
 }
 
 // Render renders the Stack standalone (e.g. in ModeInline or ExitDumpTranscript).
@@ -244,7 +219,7 @@ func (s *Stack) Render(ctx RenderContext, width int) []string {
 		frame := RenderLayoutFrame(ctx, s, width, 0)
 		return frame.Lines
 	}
-	entries := visibleFlexItems(s.items, ctx.Viewport)
+	entries := visibleFlexItems(s.children, ctx.Viewport)
 	var out []string
 	for i, entry := range entries {
 		if i > 0 && s.gap > 0 {
@@ -409,6 +384,22 @@ func renderLayoutFrame(ctx RenderContext, root Component, width, height int, scr
 
 func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int, boundedH bool, clip Rect) *LayoutBox {
 	safeW := max(1, width)
+	if b, ok := comp.(*BoxView); ok && b.isTransparent() {
+		if b.child == nil {
+			allocH := 0
+			if boundedH {
+				allocH = max(0, height)
+			}
+			rect := Rect{X: x, Y: y, Width: safeW, Height: allocH}
+			return &LayoutBox{Component: b, Rect: rect, Clip: intersectRect(clip, rect)}
+		}
+		if _, isLayout := b.child.(LayoutProvider); isLayout {
+			return layoutComponent(lc, b.child, x, y, safeW, height, boundedH, clip)
+		}
+		if _, isRowSrc := b.child.(rowSource); isRowSrc {
+			return layoutComponent(lc, b.child, x, y, safeW, height, boundedH, clip)
+		}
+	}
 	provider, isLayout := comp.(LayoutProvider)
 	if !isLayout {
 		if src, ok := comp.(rowSource); ok {
@@ -526,7 +517,7 @@ func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int,
 		}
 
 	case layoutVStack:
-		entries := visibleFlexItems(node.items, lc.renderCtx.Viewport)
+		entries := visibleFlexItems(node.children, lc.renderCtx.Viewport)
 		intrinsic := make([]int, len(entries))
 		for i, entry := range entries {
 			if entry.hasBasis {
@@ -558,7 +549,7 @@ func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int,
 		return box
 
 	case layoutHStack:
-		entries := visibleFlexItems(node.items, lc.renderCtx.Viewport)
+		entries := visibleFlexItems(node.children, lc.renderCtx.Viewport)
 		intrinsicW := make([]int, len(entries))
 		for i, entry := range entries {
 			if entry.hasBasis {
@@ -616,11 +607,17 @@ func layoutComponent(lc *layoutContext, comp Component, x, y, width, height int,
 }
 
 func measureHeight(lc *layoutContext, comp Component, width int) int {
+	if b, ok := comp.(*BoxView); ok && b.isTransparent() {
+		if b.child == nil {
+			return 0
+		}
+		return measureHeight(lc, b.child, width)
+	}
 	if p, ok := comp.(LayoutProvider); ok {
 		node := p.LayoutNode()
 		switch node.kind {
 		case layoutVStack:
-			entries := visibleFlexItems(node.items, lc.renderCtx.Viewport)
+			entries := visibleFlexItems(node.children, lc.renderCtx.Viewport)
 			total := max(0, len(entries)-1) * node.gap
 			for _, e := range entries {
 				if e.hasBasis {
@@ -631,7 +628,7 @@ func measureHeight(lc *layoutContext, comp Component, width int) int {
 			}
 			return total
 		case layoutHStack:
-			entries := visibleFlexItems(node.items, lc.renderCtx.Viewport)
+			entries := visibleFlexItems(node.children, lc.renderCtx.Viewport)
 			intrinsicW := make([]int, len(entries))
 			for i, e := range entries {
 				if e.hasBasis {
@@ -753,27 +750,17 @@ func paintBox(lc *layoutContext, canvas []string, b *LayoutBox, totalWidth int, 
 	}
 }
 
-func visibleFlexItems(items []flexItem, vp Size) []flexItem {
-	// Fast path: if no item has a visibility predicate, return items directly (0 allocs).
-	hasFilter := false
-	for i := range items {
-		if items[i].comp == nil || items[i].visible != nil {
-			hasFilter = true
-			break
-		}
-	}
-	if !hasFilter {
-		return items
-	}
-	out := make([]flexItem, 0, len(items))
-	for _, it := range items {
-		if it.comp == nil {
+func visibleFlexItems(children []Component, vp Size) []flexItem {
+	out := make([]flexItem, 0, len(children))
+	for _, c := range children {
+		if c == nil {
 			continue
 		}
-		if it.visible != nil && !it.visible(vp) {
+		item := resolveFlexItem(c)
+		if item.visible != nil && !item.visible(vp) {
 			continue
 		}
-		out = append(out, it)
+		out = append(out, item)
 	}
 	return out
 }
