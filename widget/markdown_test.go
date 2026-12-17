@@ -431,30 +431,30 @@ func TestMarkdownHeadingsBlockquotesListsFencesAndTables(t *testing.T) {
 	}
 
 	// Heading strips trailing ## and preserves OSC 8 hyperlink.
-	hIdx := rowContaining("Fix PR #149")
-	if hIdx < 0 || strings.Contains(plain[hIdx], "##") {
+	headingRow := rowContaining("Fix PR #149")
+	if headingRow < 0 || strings.Contains(plain[headingRow], "##") {
 		t.Fatalf("heading failed to strip trailing hashes:\n%s", joinedPlain)
 	}
-	if col := ansi.Width("Fix "); ansi.LinkAt(rows[hIdx], col) != prURL {
-		t.Fatalf("heading lost OSC 8 hyperlink: %q", rows[hIdx])
+	if col := ansi.Width("Fix "); ansi.LinkAt(rows[headingRow], col) != prURL {
+		t.Fatalf("heading lost OSC 8 hyperlink: %q", rows[headingRow])
 	}
 	if rowContaining("C#") < 0 {
 		t.Fatalf("heading 'C#' should keep non-space trailing #: \n%s", joinedPlain)
 	}
 
 	// Blockquote preserves bold, hyperlink, paragraph separation, and nested list.
-	qIdx := rowContaining("Note: See docs and flag")
-	if qIdx < 0 {
+	quoteRow := rowContaining("Note: See docs and flag")
+	if quoteRow < 0 {
 		t.Fatalf("missing blockquote row:\n%s", joinedPlain)
 	}
-	if !strings.Contains(rows[qIdx], th.Style().Fg(th.Muted).Bold().Render("Note:")) {
-		t.Fatalf("blockquote lost bold styling: %q", rows[qIdx])
+	if !strings.Contains(rows[quoteRow], th.Style().Fg(th.Muted).Bold().Render("Note:")) {
+		t.Fatalf("blockquote lost bold styling: %q", rows[quoteRow])
 	}
-	if col := strings.Index(plain[qIdx], "docs"); ansi.LinkAt(rows[qIdx], col) != prURL {
-		t.Fatalf("blockquote lost OSC 8 hyperlink: %q", rows[qIdx])
+	if col := strings.Index(plain[quoteRow], "docs"); ansi.LinkAt(rows[quoteRow], col) != prURL {
+		t.Fatalf("blockquote lost OSC 8 hyperlink: %q", rows[quoteRow])
 	}
-	if plain[qIdx+1] != "│ " || plain[qIdx+2] != "│ • quoted item" {
-		t.Fatalf("blockquote multi-block layout wrong: %q / %q", plain[qIdx+1], plain[qIdx+2])
+	if plain[quoteRow+1] != "│ " || plain[quoteRow+2] != "│ • quoted item" {
+		t.Fatalf("blockquote multi-block layout wrong: %q / %q", plain[quoteRow+1], plain[quoteRow+2])
 	}
 
 	// Task lists, tab-indented nested item, and 1) ordered list.
@@ -471,19 +471,19 @@ func TestMarkdownHeadingsBlockquotesListsFencesAndTables(t *testing.T) {
 	}
 
 	// Table header preserves OSC 8 hyperlink; body handles code/escaped pipes and alignment.
-	hdrIdx := rowContaining("│ Name")
-	if hdrIdx < 0 {
+	headerRow := rowContaining("│ Name")
+	if headerRow < 0 {
 		t.Fatalf("table header missing:\n%s", joinedPlain)
 	}
-	if col := strings.Index(plain[hdrIdx], "Name"); ansi.LinkAt(rows[hdrIdx], col) != prURL {
-		t.Fatalf("table header lost OSC 8 hyperlink: %q", rows[hdrIdx])
+	if col := strings.Index(plain[headerRow], "Name"); ansi.LinkAt(rows[headerRow], col) != prURL {
+		t.Fatalf("table header lost OSC 8 hyperlink: %q", rows[headerRow])
 	}
-	unionIdx := rowContaining("Union")
-	if unionIdx < 0 || !strings.Contains(plain[unionIdx], "│ Union   │ a | b │     7 │") {
+	unionRow := rowContaining("Union")
+	if unionRow < 0 || !strings.Contains(plain[unionRow], "│ Union   │ a | b │     7 │") {
 		t.Fatalf("table pipe-in-code or right-alignment wrong:\n%s", joinedPlain)
 	}
-	escIdx := rowContaining("Escaped")
-	if escIdx < 0 || !strings.Contains(plain[escIdx], "│ Escaped │ a | b │   123 │") {
+	escapedRow := rowContaining("Escaped")
+	if escapedRow < 0 || !strings.Contains(plain[escapedRow], "│ Escaped │ a | b │   123 │") {
 		t.Fatalf("table escaped pipe or alignment wrong:\n%s", joinedPlain)
 	}
 	if rowContaining("| not | a | table | | --- | : | --- |") < 0 {
@@ -491,129 +491,148 @@ func TestMarkdownHeadingsBlockquotesListsFencesAndTables(t *testing.T) {
 	}
 }
 
-func TestMarkdownReviewEdgeCases(t *testing.T) {
+func TestMarkdownHeadingAndTableHeaderEmphasis(t *testing.T) {
 	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
-	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 100, Height: 40}}
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 100, Height: 20}}
 	md := NewMarkdown(MarkdownOptions{})
 
 	const prURL = "https://example.com/pull/149"
-	const badgeURL = "https://img.shields.io/badge/ci-passing.svg"
-	const docURL = "https://example.com/foo_bar_"
-	const initURL = "https://example.com/ref#__init__"
-	const autoURL = "https://example.com/x_y_"
-
 	md.SetText(strings.Join([]string{
-		"## **Important** [**#149**](https://example.com/pull/149) and ***Both***",
+		"## **Important** [**#149**](" + prURL + ") and ***Both***",
 		"",
 		"| **Name** | __Count__ |",
 		"| --- | ---: |",
 		"| alpha | 1 |",
-		"",
-		"Badge [![CI](" + badgeURL + ")](" + prURL + ") and [![](" + badgeURL + ")](" + prURL + ")",
-		"",
-		"Identifiers: foo__bar_ baz and foo___bar___",
-		"",
-		"_See [doc](" + docURL + ") and [init](" + initURL + ") and <" + autoURL + "> here_",
-		"",
-		"Control [bad](https://example.com/\x07injected) and <https://example.com/\x1b[31m>",
 	}, "\n"))
 
 	rows := md.Render(ctx, 100)
-	plain := make([]string, len(rows))
-	for i, r := range rows {
-		plain[i] = ansi.Strip(r)
+	heading := rows[0]
+	headingPlain := ansi.Strip(heading)
+	if headingPlain != "Important #149 and Both" {
+		t.Fatalf("heading plain = %q, want %q", headingPlain, "Important #149 and Both")
 	}
-	joinedPlain := strings.Join(plain, "\n")
+	if col := strings.Index(headingPlain, "#149"); ansi.LinkAt(heading, col) != prURL {
+		t.Fatalf("heading bold link lost OSC 8 hyperlink: %q", heading)
+	}
+	if !strings.Contains(heading, th.Style().Fg(th.Accent).Bold().Italic().Render("Both")) {
+		t.Fatalf("heading ***Both*** lost bold+italic styling: %q", heading)
+	}
 
-	rowContaining := func(sub string) int {
-		for i, p := range plain {
-			if strings.Contains(p, sub) {
-				return i
-			}
+	tableHeader := ansi.Strip(rows[3])
+	if !strings.Contains(tableHeader, "│ Name") || strings.Contains(tableHeader, "*") || strings.Contains(tableHeader, "_") {
+		t.Fatalf("table header leaked bold delimiters: %q", tableHeader)
+	}
+}
+
+func TestMarkdownLinkedImages(t *testing.T) {
+	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 100, Height: 10}}
+	md := NewMarkdown(MarkdownOptions{})
+
+	const targetURL = "https://example.com/pull/149"
+	const badgeURL = "https://img.shields.io/badge/ci-passing.svg"
+	md.SetText("Badge [![CI](" + badgeURL + ")](" + targetURL + ") and [![](" + badgeURL + ")](" + targetURL + ")")
+
+	rows := md.Render(ctx, 100)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d: %#v", len(rows), rows)
+	}
+	plain := ansi.Strip(rows[0])
+	want := "Badge CI and " + badgeURL
+	if plain != want {
+		t.Fatalf("linked image plain = %q, want %q", plain, want)
+	}
+	if col := strings.Index(plain, "CI"); ansi.LinkAt(rows[0], col) != targetURL {
+		t.Fatalf("linked image lost outer hyperlink: %q", rows[0])
+	}
+	if strings.Contains(rows[0], "\x1b]8;;"+badgeURL) {
+		t.Fatalf("linked image must not emit nested OSC 8 hyperlink: %q", rows[0])
+	}
+}
+
+func TestMarkdownUnderscoreBoundariesAndLinksInEmphasis(t *testing.T) {
+	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 100, Height: 20}}
+	md := NewMarkdown(MarkdownOptions{})
+
+	const docURL = "https://example.com/foo_bar_"
+	const initURL = "https://example.com/ref#__init__"
+	const autoURL = "https://example.com/x_y_"
+	md.SetText(strings.Join([]string{
+		"Identifiers: foo__bar_ baz and foo___bar___",
+		"",
+		"_See [doc](" + docURL + ") and [init](" + initURL + ") and <" + autoURL + "> here_",
+	}, "\n"))
+
+	rows := md.Render(ctx, 100)
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d: %#v", len(rows), rows)
+	}
+
+	if got := ansi.Strip(rows[0]); got != "Identifiers: foo__bar_ baz and foo___bar___" {
+		t.Fatalf("intraword multi-underscore identifiers corrupted: %q", got)
+	}
+	if strings.Contains(rows[0], "\x1b[") {
+		t.Fatalf("intraword multi-underscore identifiers should not be styled: %q", rows[0])
+	}
+
+	emphasisRow := rows[2]
+	emphasisPlain := ansi.Strip(emphasisRow)
+	want := "See doc and init and " + autoURL + " here"
+	if emphasisPlain != want {
+		t.Fatalf("emphasis row = %q, want %q", emphasisPlain, want)
+	}
+	for label, wantURL := range map[string]string{
+		"doc":   docURL,
+		"init":  initURL,
+		autoURL: autoURL,
+	} {
+		col := strings.Index(emphasisPlain, label)
+		if got := ansi.LinkAt(emphasisRow, col); got != wantURL {
+			t.Fatalf("LinkAt(%q) = %q, want %q", label, got, wantURL)
 		}
-		return -1
 	}
+	if !strings.Contains(emphasisRow, th.Style().Fg(th.Text).Italic().Render("See ")) {
+		t.Fatalf("outer emphasis styling missing: %q", emphasisRow)
+	}
+}
 
-	// Bold/bold-italic inside headings and table headers must strip delimiters.
-	hIdx := rowContaining("Important #149 and Both")
-	if hIdx < 0 || strings.Contains(plain[hIdx], "*") {
-		t.Fatalf("heading leaked bold delimiters:\n%s", joinedPlain)
-	}
-	if col := strings.Index(plain[hIdx], "#149"); ansi.LinkAt(rows[hIdx], col) != prURL {
-		t.Fatalf("heading bold link lost OSC 8 hyperlink: %q", rows[hIdx])
-	}
-	if !strings.Contains(rows[hIdx], th.Style().Fg(th.Accent).Bold().Italic().Render("Both")) {
-		t.Fatalf("heading ***Both*** lost bold+italic styling: %q", rows[hIdx])
-	}
+func TestMarkdownControlBytesInURLs(t *testing.T) {
+	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 100, Height: 10}}
+	md := NewMarkdown(MarkdownOptions{})
+	md.SetText("Control [bad](https://example.com/\x07injected) and <https://example.com/\x1b[31m>")
 
-	tblHdr := rowContaining("│ Name")
-	if tblHdr < 0 || strings.Contains(plain[tblHdr], "*") || strings.Contains(plain[tblHdr], "_") {
-		t.Fatalf("table header leaked bold delimiters:\n%s", joinedPlain)
+	rows := md.Render(ctx, 100)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d: %#v", len(rows), rows)
 	}
+	if !strings.Contains(ansi.Strip(rows[0]), "Control [bad]") {
+		t.Fatalf("control-byte URLs should stay literal: %q", ansi.Strip(rows[0]))
+	}
+	if strings.Contains(rows[0], "\x1b]8;") {
+		t.Fatalf("control-byte URL emitted OSC 8 sequence: %q", rows[0])
+	}
+}
 
-	// Linked images render alt text (or image URL fallback) under the outer link.
-	badgeIdx := rowContaining("Badge CI and " + badgeURL)
-	if badgeIdx < 0 {
-		t.Fatalf("linked image rendered wrong:\n%s", joinedPlain)
-	}
-	if col := strings.Index(plain[badgeIdx], "CI"); ansi.LinkAt(rows[badgeIdx], col) != prURL {
-		t.Fatalf("linked image lost outer hyperlink: %q", rows[badgeIdx])
-	}
-	if strings.Contains(rows[badgeIdx], "\x1b]8;;"+badgeURL) {
-		t.Fatalf("linked image must not emit nested OSC 8 hyperlink: %q", rows[badgeIdx])
-	}
+func TestMarkdownNestedBlockquoteWidthLimit(t *testing.T) {
+	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 10, Height: 20}}
+	md := NewMarkdown(MarkdownOptions{})
+	md.SetText("> > > > > > hello world")
 
-	// Multi-underscore intraword identifiers stay literal with no ANSI emphasis.
-	idIdx := rowContaining("Identifiers: foo__bar_ baz and foo___bar___")
-	if idIdx < 0 {
-		t.Fatalf("intraword multi-underscore identifiers corrupted:\n%s", joinedPlain)
-	}
-	if strings.Contains(rows[idIdx], "\x1b[") {
-		t.Fatalf("intraword multi-underscore identifiers should not be styled: %q", rows[idIdx])
-	}
-
-	// Emphasis wrapping links/autolinks with underscores in URLs keeps links intact.
-	emIdx := rowContaining("See doc and init and " + autoURL + " here")
-	if emIdx < 0 {
-		t.Fatalf("emphasis around underscored URLs broke links:\n%s", joinedPlain)
-	}
-	if col := strings.Index(plain[emIdx], "doc"); ansi.LinkAt(rows[emIdx], col) != docURL {
-		t.Fatalf("doc link broken inside emphasis: %q", rows[emIdx])
-	}
-	if col := strings.Index(plain[emIdx], "init"); ansi.LinkAt(rows[emIdx], col) != initURL {
-		t.Fatalf("init link broken inside emphasis: %q", rows[emIdx])
-	}
-	if col := strings.Index(plain[emIdx], autoURL); ansi.LinkAt(rows[emIdx], col) != autoURL {
-		t.Fatalf("autolink broken inside emphasis: %q", rows[emIdx])
-	}
-	if !strings.Contains(rows[emIdx], th.Style().Fg(th.Text).Italic().Render("See ")) {
-		t.Fatalf("outer emphasis styling missing: %q", rows[emIdx])
-	}
-
-	// Control bytes in URLs must not produce OSC 8 hyperlinks.
-	ctrlIdx := rowContaining("Control [bad]")
-	if ctrlIdx < 0 {
-		t.Fatalf("control-char URLs should stay literal:\n%s", joinedPlain)
-	}
-	if strings.Contains(rows[ctrlIdx], "\x1b]8;") {
-		t.Fatalf("control-char URL emitted OSC 8 sequence: %q", rows[ctrlIdx])
-	}
-
-	// Deeply nested blockquotes must never exceed render width.
-	mdNested := NewMarkdown(MarkdownOptions{})
-	mdNested.SetText("> > > > > > hello world")
-	nestedRows := mdNested.Render(ctx, 10)
-	if len(nestedRows) == 0 {
+	rows := md.Render(ctx, 10)
+	if len(rows) == 0 {
 		t.Fatalf("expected nested blockquote rows")
 	}
-	var nestedText strings.Builder
-	for i, r := range nestedRows {
+	var content strings.Builder
+	for i, r := range rows {
 		if w := ansi.Width(r); w > 10 {
 			t.Fatalf("nested blockquote row %d exceeded width 10 (w=%d): %q", i, w, ansi.Strip(r))
 		}
-		nestedText.WriteString(strings.TrimLeft(ansi.Strip(r), "│ "))
+		content.WriteString(strings.TrimLeft(ansi.Strip(r), "│ "))
 	}
-	if !strings.Contains(nestedText.String(), "hello") || !strings.Contains(nestedText.String(), "world") {
-		t.Fatalf("nested blockquote lost content: %q", nestedText.String())
+	if !strings.Contains(content.String(), "hello") || !strings.Contains(content.String(), "world") {
+		t.Fatalf("nested blockquote lost content: %q", content.String())
 	}
 }
