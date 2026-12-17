@@ -12,9 +12,15 @@ import (
 // lines. When nil, Markdown renders code lines in the theme's muted/text style.
 type CodeHighlighter func(lang, code string, th *theme.Theme) []string
 
+// InlineCodeStyler returns the style applied to inline `code` spans.
+// When nil, Markdown renders inline code with the theme's Accent foreground
+// and no background fill or extra surrounding padding spaces.
+type InlineCodeStyler func(th *theme.Theme) theme.Style
+
 // MarkdownOptions configures a streaming-friendly Markdown component.
 type MarkdownOptions struct {
 	CodeHighlighter CodeHighlighter
+	InlineCodeStyle InlineCodeStyler
 	PadX            int
 }
 
@@ -31,18 +37,20 @@ type mdBlockCacheKey struct {
 // so streaming updates via Append or SetText only re-render the trailing block.
 type Markdown struct {
 	tui.Node
-	source      string
-	highlighter CodeHighlighter
-	padX        int
-	blockCache  map[mdBlockCacheKey][]string
+	source          string
+	highlighter     CodeHighlighter
+	inlineCodeStyle InlineCodeStyler
+	padX            int
+	blockCache      map[mdBlockCacheKey][]string
 }
 
 // NewMarkdown creates a Markdown component.
 func NewMarkdown(opts MarkdownOptions) *Markdown {
 	return &Markdown{
-		highlighter: opts.CodeHighlighter,
-		padX:        max(0, opts.PadX),
-		blockCache:  make(map[mdBlockCacheKey][]string),
+		highlighter:     opts.CodeHighlighter,
+		inlineCodeStyle: opts.InlineCodeStyle,
+		padX:            max(0, opts.PadX),
+		blockCache:      make(map[mdBlockCacheKey][]string),
 	}
 }
 
@@ -89,7 +97,7 @@ func (m *Markdown) Render(ctx tui.RenderContext, width int) []string {
 			key := mdBlockCacheKey{raw: blk.raw, width: innerW, themeVersion: th.Version}
 			rendered, ok := m.blockCache[key]
 			if !ok {
-				rendered = renderMarkdownBlock(blk, innerW, th, m.highlighter)
+				rendered = renderMarkdownBlock(blk, innerW, th, m.highlighter, m.inlineCodeStyle)
 				m.blockCache[key] = rendered
 			}
 			for _, line := range rendered {
@@ -278,10 +286,10 @@ func splitMarkdownBlocks(src string) []mdBlock {
 	return blocks
 }
 
-func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter CodeHighlighter) []string {
+func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter CodeHighlighter, codeStyle InlineCodeStyler) []string {
 	switch blk.kind {
 	case mdHeading:
-		text := renderInline(blk.lines[0], th)
+		text := renderInline(blk.lines[0], th, codeStyle)
 		st := th.Style().Bold()
 		switch blk.level {
 		case 1:
@@ -299,7 +307,7 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 	case mdBlockquote:
 		prefix := th.Fg(th.Border, "│ ")
 		innerW := max(1, width-2)
-		joined := renderInline(strings.Join(blk.lines, " "), th)
+		joined := renderInline(strings.Join(blk.lines, " "), th, codeStyle)
 		muted := func(line string) string { return th.Fg(th.Muted, line) }
 		wrapped := ansi.Wrap(styleLines(ansi.Strip(joined), muted), innerW)
 		out := make([]string, len(wrapped))
@@ -337,17 +345,29 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 
 	case mdList:
 		var out []string
+		lastContW := 0
 		for _, rawLine := range blk.lines {
 			indent, marker, body, ok := parseListItemFull(rawLine)
 			if !ok {
-				out = append(out, ansi.Wrap(renderInline(strings.TrimSpace(rawLine), th), width)...)
+				contW := lastContW
+				if contW == 0 {
+					contW = leadingIndentWidth(rawLine)
+				}
+				contW = min(contW, max(0, width-1))
+				contIndent := strings.Repeat(" ", contW)
+				innerW := max(1, width-contW)
+				wrapped := ansi.Wrap(renderInline(strings.TrimSpace(rawLine), th, codeStyle), innerW)
+				for _, wl := range wrapped {
+					out = append(out, contIndent+wl)
+				}
 				continue
 			}
 			bullet := strings.Repeat(" ", indent) + th.Fg(th.Accent, marker) + " "
 			bulletW := indent + ansi.Width(marker) + 1
+			lastContW = bulletW
 			contIndent := strings.Repeat(" ", min(bulletW, max(0, width-1)))
 			innerW := max(1, width-bulletW)
-			wrapped := ansi.Wrap(renderInline(body, th), innerW)
+			wrapped := ansi.Wrap(renderInline(body, th, codeStyle), innerW)
 			for j, wl := range wrapped {
 				if j == 0 {
 					out = append(out, bullet+wl)
@@ -359,10 +379,10 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 		return out
 
 	case mdTable:
-		return renderMarkdownTable(blk.lines, width, th)
+		return renderMarkdownTable(blk.lines, width, th, codeStyle)
 
 	default: // mdParagraph
-		text := renderInline(strings.Join(blk.lines, " "), th)
+		text := renderInline(strings.Join(blk.lines, " "), th, codeStyle)
 		return ansi.Wrap(text, width)
 	}
 }
@@ -370,10 +390,10 @@ func renderMarkdownBlock(blk mdBlock, width int, th *theme.Theme, highlighter Co
 // renderInline parses **bold**, *italic*, `code`, ~~strike~~, [label](url),
 // and <br> hard breaks, which it returns as "\n". Styles never span a break,
 // so every returned line carries its own.
-func renderInline(s string, th *theme.Theme) string {
+func renderInline(s string, th *theme.Theme, codeStyle InlineCodeStyler) string {
 	lines := splitLineBreaks(s)
 	for i, line := range lines {
-		lines[i] = renderInlineLine(line, th)
+		lines[i] = renderInlineLine(line, th, codeStyle, inlineFlags{})
 	}
 	return strings.Join(lines, "\n")
 }
@@ -387,10 +407,14 @@ func splitLineBreaks(s string) []string {
 	for i := 0; i < len(s); {
 		switch s[i] {
 		case '`':
-			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
-				i += end + 2
+			if _, adv, ok := findCodeSpan(s[i:]); ok {
+				i += adv
 				continue
 			}
+			for i < len(s) && s[i] == '`' {
+				i++
+			}
+			continue
 		case '<':
 			if n := lineBreakTagLen(s[i:]); n > 0 {
 				lines = append(lines, strings.TrimRight(s[start:i], " "))
@@ -435,19 +459,141 @@ func styleLines(s string, style func(string) string) string {
 	return strings.Join(lines, "\n")
 }
 
+type inlineFlags struct {
+	bold   bool
+	italic bool
+	faint  bool
+}
+
+func resolveInlineCodeStyle(th *theme.Theme, styler InlineCodeStyler) theme.Style {
+	if styler != nil {
+		return styler(th)
+	}
+	return th.Style().Fg(th.Accent)
+}
+
+func applyInlineFlags(st theme.Style, flags inlineFlags) theme.Style {
+	if flags.bold {
+		st = st.Bold()
+	}
+	if flags.italic {
+		st = st.Italic()
+	}
+	if flags.faint {
+		st = st.Faint()
+	}
+	return st
+}
+
+func renderInlineText(seg string, th *theme.Theme, flags inlineFlags) string {
+	if seg == "" {
+		return ""
+	}
+	if !flags.bold && !flags.italic && !flags.faint {
+		return seg
+	}
+	var st theme.Style
+	switch {
+	case flags.faint:
+		st = th.Style().Fg(th.Dim)
+	case flags.bold:
+		st = th.Style().Fg(th.TextBright)
+	default:
+		st = th.Style().Fg(th.Text)
+	}
+	return applyInlineFlags(st, flags).Render(seg)
+}
+
+// findCodeSpan parses a CommonMark backtick code span starting at s[0] == '`'.
+// It supports single and multi-backtick delimiters (e.g. ``foo `bar` ``).
+func findCodeSpan(s string) (code string, advance int, ok bool) {
+	if len(s) == 0 || s[0] != '`' {
+		return "", 0, false
+	}
+	n := 0
+	for n < len(s) && s[n] == '`' {
+		n++
+	}
+	i := n
+	for i < len(s) {
+		if s[i] == '`' {
+			start := i
+			for i < len(s) && s[i] == '`' {
+				i++
+			}
+			if i-start == n {
+				inner := s[n:start]
+				if len(inner) >= 2 && inner[0] == ' ' && inner[len(inner)-1] == ' ' && strings.Trim(inner, " ") != "" {
+					inner = inner[1 : len(inner)-1]
+				}
+				return inner, i, true
+			}
+			continue
+		}
+		i++
+	}
+	return "", 0, false
+}
+
+// findClosingDelim returns the byte index in s of delim outside backtick code
+// spans, or -1 if not found.
+func findClosingDelim(s, delim string) int {
+	for i := 0; i < len(s); {
+		if s[i] == '`' {
+			if _, adv, ok := findCodeSpan(s[i:]); ok {
+				i += adv
+				continue
+			}
+			for i < len(s) && s[i] == '`' {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(s[i:], delim) {
+			if delim == "*" {
+				if (i+1 < len(s) && s[i+1] == '*') || (i > 0 && s[i-1] == '*') || (i > 0 && s[i-1] == ' ') {
+					i++
+					continue
+				}
+			} else if delim == "**" && i+2 < len(s) && s[i+2] == '*' {
+				// Let ***bold italic*** pair the outer ** with the trailing **.
+				i++
+				continue
+			}
+			if i > 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
+}
+
 // renderInlineLine renders the inline styles of one line of text.
-func renderInlineLine(s string, th *theme.Theme) string {
+func renderInlineLine(s string, th *theme.Theme, codeStyle InlineCodeStyler, flags inlineFlags) string {
 	var b strings.Builder
+	plainStart := 0
+	flushPlain := func(end int) {
+		if end > plainStart {
+			b.WriteString(renderInlineText(s[plainStart:end], th, flags))
+		}
+	}
 	i := 0
 	for i < len(s) {
 		// Inline code `...`
 		if s[i] == '`' {
-			if end := strings.IndexByte(s[i+1:], '`'); end >= 0 {
-				code := s[i+1 : i+1+end]
-				b.WriteString(th.Style().Fg(th.Accent).Bg(th.SurfaceBg).Render(" " + code + " "))
-				i += end + 2
+			if code, adv, ok := findCodeSpan(s[i:]); ok {
+				flushPlain(i)
+				st := applyInlineFlags(resolveInlineCodeStyle(th, codeStyle), flags)
+				b.WriteString(st.Render(code))
+				i += adv
+				plainStart = i
 				continue
 			}
+			for i < len(s) && s[i] == '`' {
+				i++
+			}
+			continue
 		}
 		// Link [label](url)
 		if s[i] == '[' {
@@ -455,47 +601,61 @@ func renderInlineLine(s string, th *theme.Theme) string {
 				after := i + 1 + closeBr + 1
 				if after < len(s) && s[after] == '(' {
 					if closePar := strings.IndexByte(s[after+1:], ')'); closePar >= 0 {
+						flushPlain(i)
 						label := s[i+1 : i+1+closeBr]
 						url := s[after+1 : after+1+closePar]
-						styled := th.Style().Fg(th.Accent).Underline().Render(label)
-						b.WriteString(ansi.Hyperlink(styled, url))
+						st := applyInlineFlags(th.Style().Fg(th.Accent).Underline(), flags)
+						b.WriteString(ansi.Hyperlink(st.Render(label), url))
 						i = after + 1 + closePar + 1
+						plainStart = i
 						continue
 					}
 				}
 			}
 		}
 		// Bold **...**
-		if i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
-			if end := strings.Index(s[i+2:], "**"); end > 0 {
-				b.WriteString(th.Style().Fg(th.TextBright).Bold().Render(s[i+2 : i+2+end]))
+		if !flags.bold && i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
+			if end := findClosingDelim(s[i+2:], "**"); end > 0 {
+				flushPlain(i)
+				next := flags
+				next.bold = true
+				b.WriteString(renderInlineLine(s[i+2:i+2+end], th, codeStyle, next))
 				i += end + 4
+				plainStart = i
 				continue
 			}
 		}
 		// Strikethrough ~~...~~
-		if i+1 < len(s) && s[i] == '~' && s[i+1] == '~' {
-			if end := strings.Index(s[i+2:], "~~"); end > 0 {
-				b.WriteString(th.Style().Fg(th.Dim).Faint().Render(s[i+2 : i+2+end]))
+		if !flags.faint && i+1 < len(s) && s[i] == '~' && s[i+1] == '~' {
+			if end := findClosingDelim(s[i+2:], "~~"); end > 0 {
+				flushPlain(i)
+				next := flags
+				next.faint = true
+				b.WriteString(renderInlineLine(s[i+2:i+2+end], th, codeStyle, next))
 				i += end + 4
+				plainStart = i
 				continue
 			}
 		}
 		// Italic *...*
-		if s[i] == '*' {
-			if end := strings.IndexByte(s[i+1:], '*'); end > 0 {
-				b.WriteString(th.Style().Fg(th.Text).Italic().Render(s[i+1 : i+1+end]))
+		if !flags.italic && s[i] == '*' && (i+1 >= len(s) || (s[i+1] != '*' && s[i+1] != ' ')) {
+			if end := findClosingDelim(s[i+1:], "*"); end > 0 {
+				flushPlain(i)
+				next := flags
+				next.italic = true
+				b.WriteString(renderInlineLine(s[i+1:i+1+end], th, codeStyle, next))
 				i += end + 2
+				plainStart = i
 				continue
 			}
 		}
-		b.WriteByte(s[i])
 		i++
 	}
+	flushPlain(len(s))
 	return b.String()
 }
 
-func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string {
+func renderMarkdownTable(rawRows []string, width int, th *theme.Theme, codeStyle InlineCodeStyler) []string {
 	if len(rawRows) < 2 {
 		return nil
 	}
@@ -516,11 +676,11 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 	// Measure natural column widths.
 	colW := make([]int, cols)
 	for c, h := range header {
-		colW[c] = max(1, linesWidth(renderInline(h, th)))
+		colW[c] = max(1, linesWidth(renderInline(h, th, codeStyle)))
 	}
 	for _, row := range body {
 		for c, cell := range row {
-			colW[c] = max(colW[c], linesWidth(renderInline(cell, th)))
+			colW[c] = max(colW[c], linesWidth(renderInline(cell, th, codeStyle)))
 		}
 	}
 
@@ -558,7 +718,7 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 		wrappedCells := make([][]string, cols)
 		maxLines := 1
 		for c, cell := range cells {
-			rendered := renderInline(cell, th)
+			rendered := renderInline(cell, th, codeStyle)
 			if isHeader {
 				rendered = styleLines(ansi.Strip(rendered), th.Style().Fg(th.TextBright).Bold().Render)
 			}
@@ -595,6 +755,21 @@ func renderMarkdownTable(rawRows []string, width int, th *theme.Theme) []string 
 	}
 	out = append(out, ruleRow("└", "┴", "┘"))
 	return out
+}
+
+func leadingIndentWidth(s string) int {
+	w := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ':
+			w++
+		case '\t':
+			w += 2
+		default:
+			return w
+		}
+	}
+	return w
 }
 
 // linesWidth is the visible width of the widest line of s.

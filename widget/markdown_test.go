@@ -133,3 +133,95 @@ func TestLineBreakTagLen(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownInlineCodeNoBackgroundOrPaddingAndCustomStyle(t *testing.T) {
+	th := theme.DefaultLight().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 80, Height: 24}}
+
+	md := NewMarkdown(MarkdownOptions{})
+	md.SetText("- `server_id`: `mcp-github` (`ENABLED`, version `1.0.0`)")
+	rows := md.Render(ctx, 80)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d: %#v", len(rows), rows)
+	}
+	if plain := ansi.Strip(rows[0]); plain != "• server_id: mcp-github (ENABLED, version 1.0.0)" {
+		t.Fatalf("unexpected inline code spacing: %q", plain)
+	}
+	if strings.Contains(rows[0], "48;") {
+		t.Fatalf("inline code must not paint a background fill: %q", rows[0])
+	}
+	if !strings.Contains(rows[0], th.Style().Fg(th.Accent).Render("server_id")) {
+		t.Fatalf("expected default Accent foreground on inline code: %q", rows[0])
+	}
+
+	customColor := theme.Hex("#0C5A78")
+	customMD := NewMarkdown(MarkdownOptions{
+		InlineCodeStyle: func(t *theme.Theme) theme.Style {
+			return t.Style().Fg(customColor)
+		},
+	})
+	customMD.SetText("See `mcp-github` and **已完成 (`hk2-prod`)**.")
+	customRows := customMD.Render(ctx, 80)
+	joined := strings.Join(customRows, "\n")
+	if plain := ansi.Strip(joined); plain != "See mcp-github and 已完成 (hk2-prod)." {
+		t.Fatalf("unexpected plain output with nested bold code: %q", plain)
+	}
+	if !strings.Contains(joined, th.Style().Fg(customColor).Render("mcp-github")) {
+		t.Fatalf("expected custom inline code foreground: %q", joined)
+	}
+	if !strings.Contains(joined, th.Style().Fg(customColor).Bold().Render("hk2-prod")) {
+		t.Fatalf("expected bold custom inline code inside **...**: %q", joined)
+	}
+	if strings.Contains(joined, "48;") {
+		t.Fatalf("custom inline code must not paint a background fill: %q", joined)
+	}
+}
+
+func TestMarkdownNestedInlineAndMultiBacktickSpans(t *testing.T) {
+	th := theme.DefaultDark().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 80, Height: 24}}
+
+	md := NewMarkdown(MarkdownOptions{})
+	md.SetText("**bold with `a**b` code** and `` nested `tick` `` and 2 * 3 * 4 and ***both***")
+	rows := md.Render(ctx, 80)
+	joined := strings.Join(rows, "\n")
+	wantPlain := "bold with a**b code and nested `tick` and 2 * 3 * 4 and both"
+	if got := ansi.Strip(joined); got != wantPlain {
+		t.Fatalf("plain = %q, want %q", got, wantPlain)
+	}
+	if !strings.Contains(joined, th.Style().Fg(th.Accent).Bold().Render("a**b")) {
+		t.Fatalf("expected code span with ** inside bold to stay intact: %q", joined)
+	}
+	if !strings.Contains(joined, th.Style().Fg(th.TextBright).Bold().Italic().Render("both")) {
+		t.Fatalf("expected ***both*** to render bold+italic: %q", joined)
+	}
+}
+
+func TestMarkdownListContinuationPreservesIndent(t *testing.T) {
+	th := theme.DefaultLight().WithProfile(theme.ProfileTrueColor)
+	ctx := tui.RenderContext{Theme: th, Viewport: term.Size{Width: 44, Height: 24}}
+
+	md := NewMarkdown(MarkdownOptions{})
+	md.SetText(strings.Join([]string{
+		"- top item",
+		"  - `description`:",
+		"    `GitHub Enterprise personal access token with only the required scopes.`",
+	}, "\n"))
+	rows := md.Render(ctx, 44)
+	if len(rows) < 4 {
+		t.Fatalf("expected wrapped continuation lines, got %d: %#v", len(rows), rows)
+	}
+	for i, r := range rows {
+		if w := ansi.Width(r); w > 44 {
+			t.Fatalf("row %d exceeded width 44 (w=%d): %q", i, w, ansi.Strip(r))
+		}
+	}
+	// Nested item "  • description:" starts text at col 4, so continuation lines
+	// must hang at col 4 rather than snapping to col 0.
+	for i := 2; i < len(rows); i++ {
+		plain := ansi.Strip(rows[i])
+		if !strings.HasPrefix(plain, "    ") {
+			t.Fatalf("continuation row %d lost indent: %q", i, plain)
+		}
+	}
+}
