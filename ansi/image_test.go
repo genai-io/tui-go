@@ -112,3 +112,23 @@ func TestKittyAndITerm2EncodingAndStrip(t *testing.T) {
 		t.Fatalf("StripImageSequences(it2) = %q, want empty", got)
 	}
 }
+
+func TestCellSizeFromPixels(t *testing.T) {
+	if _, ok := CellSizeFromPixels(80, 24, 0, 0); ok {
+		t.Fatalf("zero pixel dimensions must return false")
+	}
+	if _, ok := CellSizeFromPixels(80, 24, 800, 240); ok {
+		t.Fatalf("ratio 1.0 outside monospace bounds must return false")
+	}
+	if _, ok := CellSizeFromPixels(80, 24, 400, 600); ok {
+		t.Fatalf("ratio 5.0 outside monospace bounds must return false")
+	}
+	standard, ok := CellSizeFromPixels(100, 40, 1800, 1440)
+	if !ok || standard != DefaultCellSize {
+		t.Fatalf("standard 1:2 HiDPI terminal = (%+v, %v), want (%+v, true)", standard, ok, DefaultCellSize)
+	}
+	tall, ok := CellSizeFromPixels(100, 40, 900, 840)
+	if !ok || tall.Width != 9 || tall.Height != 21 {
+		t.Fatalf("9x21 terminal = (%+v, %v), want ({9 21}, true)", tall, ok)
+	}
+}

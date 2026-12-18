@@ -116,6 +116,9 @@ func (t *TTY) Size() Size {
 	if !xterm.IsTerminal(fd) {
 		fd = int(t.in.Fd())
 	}
+	if sz, ok := getWinsize(fd); ok {
+		return sz
+	}
 	w, h, err := xterm.GetSize(fd)
 	if err != nil || w <= 0 || h <= 0 {
 		return Size{Width: 80, Height: 24}

@@ -88,6 +88,10 @@ func (r *fullscreenRenderer) render(
 	w := max(1, size.Width)
 	h := max(1, size.Height)
 	ctx.Viewport = term.Size{Width: w, Height: h}
+	if size.Width == w && size.Height == h {
+		ctx.Viewport.PixelWidth = size.PixelWidth
+		ctx.Viewport.PixelHeight = size.PixelHeight
+	}
 
 	frame := renderLayoutFrame(ctx, root, w, h, &r.scratch)
 

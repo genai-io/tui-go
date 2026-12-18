@@ -27,6 +27,7 @@ type List struct {
 	width        int
 	themeVersion uint64
 	imageProto   ansi.ImageProtocol
+	cellSize     ansi.CellSize
 	allDirty     bool
 }
 
@@ -137,9 +138,10 @@ func (l *List) markDirty(idx int) {
 func (l *List) sync(ctx RenderContext, width int) {
 	safeW := max(1, width)
 	tVer := ctx.ThemeOrDefault().Version
+	cell := ctx.CellSizeOrDefault()
 	n := len(l.children)
 
-	if l.allDirty || l.width != safeW || l.themeVersion != tVer || l.imageProto != ctx.ImageProtocol || len(l.childRows) != n {
+	if l.allDirty || l.width != safeW || l.themeVersion != tVer || l.imageProto != ctx.ImageProtocol || l.cellSize != cell || len(l.childRows) != n {
 		if cap(l.childRows) < n {
 			l.childRows = make([][]string, n)
 		} else {
@@ -166,6 +168,7 @@ func (l *List) sync(ctx RenderContext, width int) {
 		l.width = safeW
 		l.themeVersion = tVer
 		l.imageProto = ctx.ImageProtocol
+		l.cellSize = cell
 		l.allDirty = false
 		return
 	}

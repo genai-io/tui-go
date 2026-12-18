@@ -7,10 +7,13 @@ import (
 	"strings"
 )
 
-// Size holds terminal dimensions in character cells.
+// Size holds terminal dimensions in character cells and, when available from
+// the terminal (e.g. TIOCGWINSZ), the window's pixel dimensions.
 type Size struct {
-	Width  int
-	Height int
+	Width       int
+	Height      int
+	PixelWidth  int
+	PixelHeight int
 }
 
 // Terminal is the minimal I/O boundary between the TUI engine and a real or

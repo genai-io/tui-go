@@ -128,6 +128,31 @@ type CellSize struct {
 // DefaultCellSize is the standard 1:2 terminal cell pixel aspect ratio (9x18).
 var DefaultCellSize = CellSize{Width: 9, Height: 18}
 
+// CellSizeFromPixels derives a normalized cell pixel aspect size from terminal
+// cell and pixel dimensions (such as TIOCGWINSZ metrics). Width is normalized
+// to DefaultCellSize.Width so FitImageCells sizing remains stable across HiDPI
+// scales while preserving cell aspect ratio. Returns false when pixel metrics
+// are missing or outside reasonable monospace bounds.
+func CellSizeFromPixels(cols, rows, pixelW, pixelH int) (CellSize, bool) {
+	if cols <= 0 || rows <= 0 || pixelW <= 0 || pixelH <= 0 {
+		return CellSize{}, false
+	}
+	cellW := float64(pixelW) / float64(cols)
+	cellH := float64(pixelH) / float64(rows)
+	if cellW <= 0 || cellH <= 0 {
+		return CellSize{}, false
+	}
+	ratio := cellH / cellW
+	if ratio < 1.2 || ratio > 3.5 {
+		return CellSize{}, false
+	}
+	baseW := DefaultCellSize.Width
+	return CellSize{
+		Width:  baseW,
+		Height: max(1, int(math.Round(float64(baseW)*ratio))),
+	}, true
+}
+
 // ImageDimensions extracts pixel dimensions and format ("png", "jpeg", "gif",
 // or "webp") from encoded image bytes without decoding full pixel buffers.
 func ImageDimensions(data []byte) (ImageSize, string, bool) {

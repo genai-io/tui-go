@@ -127,3 +127,32 @@ func TestImageDirectKittyAndITerm2ThroughEngine(t *testing.T) {
 		})
 	}
 }
+
+func TestImageAdaptsToViewportCellAspectRatio(t *testing.T) {
+	im := widget.NewImage(samplePNG(t, 192, 168), widget.ImageOptions{
+		Filename:  "logo.png",
+		MaxWidth:  10,
+		MaxHeight: 3,
+	})
+	var upload strings.Builder
+	defaultCtx := tui.RenderContext{
+		ImageProtocol: ansi.ImageProtocolKittyPlaceholder,
+		Viewport:      term.Size{Width: 100, Height: 40, PixelWidth: 900, PixelHeight: 720},
+		EmitRaw:       func(seq string) { upload.WriteString(seq) },
+	}
+	im.Render(defaultCtx, 80)
+	if !strings.Contains(upload.String(), ",c=7,r=3") {
+		t.Fatalf("1:2 terminal expected c=7,r=3, got %q", upload.String())
+	}
+
+	upload.Reset()
+	tallCtx := tui.RenderContext{
+		ImageProtocol: ansi.ImageProtocolKittyPlaceholder,
+		Viewport:      term.Size{Width: 100, Height: 40, PixelWidth: 900, PixelHeight: 840},
+		EmitRaw:       func(seq string) { upload.WriteString(seq) },
+	}
+	im.Render(tallCtx, 80)
+	if !strings.Contains(upload.String(), ",c=8,r=3") {
+		t.Fatalf("9x21 terminal expected re-upload at c=8,r=3, got %q", upload.String())
+	}
+}

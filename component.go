@@ -15,6 +15,7 @@ type RenderContext struct {
 	Theme         *theme.Theme
 	Viewport      term.Size
 	ImageProtocol ansi.ImageProtocol
+	CellSize      ansi.CellSize
 	// EmitRaw queues raw terminal control sequences (such as Kitty virtual image
 	// uploads) to be flushed inside the current frame's synchronized update header
 	// before rows are drawn. Nil in standalone unit renders without an App.
@@ -27,6 +28,19 @@ func (ctx RenderContext) ThemeOrDefault() *theme.Theme {
 		return ctx.Theme
 	}
 	return theme.DefaultDark()
+}
+
+// CellSizeOrDefault returns ctx.CellSize when explicitly set, otherwise
+// derives the cell aspect size from ctx.Viewport pixel dimensions, falling
+// back to ansi.DefaultCellSize.
+func (ctx RenderContext) CellSizeOrDefault() ansi.CellSize {
+	if ctx.CellSize.Width > 0 && ctx.CellSize.Height > 0 {
+		return ctx.CellSize
+	}
+	if sz, ok := ansi.CellSizeFromPixels(ctx.Viewport.Width, ctx.Viewport.Height, ctx.Viewport.PixelWidth, ctx.Viewport.PixelHeight); ok {
+		return sz
+	}
+	return ansi.DefaultCellSize
 }
 
 // Component is the minimal contract every UI element implements.

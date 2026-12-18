@@ -27,7 +27,7 @@ type ImageOptions struct {
 	Indent    string        // optional left gutter prefix prepended to each rendered row
 	MaxWidth  int           // maximum width in terminal columns (default 60)
 	MaxHeight int           // maximum height in terminal rows (default 16)
-	CellSize  ansi.CellSize // estimated cell pixel dimensions (default 9x18)
+	CellSize  ansi.CellSize // optional fixed cell pixel dimensions (zero adapts to RenderContext.CellSizeOrDefault)
 	// Transcoder optionally converts or downscales raw image bytes to PNG for
 	// Kitty protocols (useful for formats outside Go's stdlib such as WebP, or
 	// high-quality Retina downscaling). When nil, PNG/JPEG/GIF are handled
@@ -52,6 +52,7 @@ type Image struct {
 	pngAttempted bool
 
 	lastProto    ansi.ImageProtocol
+	lastCellSize ansi.CellSize
 	uploadedCols int
 	uploadedRows int
 }
@@ -63,9 +64,6 @@ func NewImage(data []byte, opts ImageOptions) *Image {
 	}
 	if opts.MaxHeight <= 0 {
 		opts.MaxHeight = defaultMaxImageRows
-	}
-	if opts.CellSize.Width <= 0 || opts.CellSize.Height <= 0 {
-		opts.CellSize = ansi.DefaultCellSize
 	}
 	dims, format, ok := ansi.ImageDimensions(data)
 	return &Image{
@@ -90,17 +88,26 @@ func (img *Image) Invalidate() {
 	img.Node.Invalidate()
 }
 
+func (img *Image) effectiveCellSize(ctx tui.RenderContext) ansi.CellSize {
+	if img.opts.CellSize.Width > 0 && img.opts.CellSize.Height > 0 {
+		return img.opts.CellSize
+	}
+	return ctx.CellSizeOrDefault()
+}
+
 func (img *Image) Render(ctx tui.RenderContext, width int) []string {
-	if ctx.ImageProtocol != img.lastProto {
+	cell := img.effectiveCellSize(ctx)
+	if ctx.ImageProtocol != img.lastProto || cell != img.lastCellSize {
 		img.lastProto = ctx.ImageProtocol
+		img.lastCellSize = cell
 		img.Invalidate()
 	}
 	return img.Cache(ctx, width, func(cols int) []string {
-		return img.renderRows(ctx, cols)
+		return img.renderRows(ctx, cols, cell)
 	})
 }
 
-func (img *Image) renderRows(ctx tui.RenderContext, width int) []string {
+func (img *Image) renderRows(ctx tui.RenderContext, width int, cell ansi.CellSize) []string {
 	indentW := ansi.Width(img.opts.Indent)
 	availW := max(1, width-indentW)
 	maxCols := min(availW, img.opts.MaxWidth)
@@ -109,7 +116,7 @@ func (img *Image) renderRows(ctx tui.RenderContext, width int) []string {
 		return img.fallbackRows(ctx, width)
 	}
 
-	cols, rows := ansi.FitImageCells(img.dims, maxCols, img.opts.MaxHeight, img.opts.CellSize)
+	cols, rows := ansi.FitImageCells(img.dims, maxCols, img.opts.MaxHeight, cell)
 	if cols <= 0 || rows <= 0 {
 		return img.fallbackRows(ctx, width)
 	}
