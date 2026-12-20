@@ -5,6 +5,7 @@ package ansi
 
 import (
 	"encoding/base64"
+	"strconv"
 	"strings"
 
 	xansi "github.com/charmbracelet/x/ansi"
@@ -70,6 +71,84 @@ func StripMarkers(s string) string {
 // interleaved with CSI (\x1b[...final), OSC (\x1b]...\x07 or ST), and APC
 // (\x1b_...\x07 or ST) sequences. Returns (w, true) on hit, or (0, false) if any
 // other multi-byte UTF-8 or unrecognized control sequence is encountered.
+// parseCUF parses a CSI Cursor Forward sequence (\x1b[C or \x1b[<n>C).
+func parseCUF(seq string) (int, bool) {
+	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'C' {
+		return 0, false
+	}
+	if len(seq) == 3 {
+		return 1, true
+	}
+	n := 0
+	for i := 2; i < len(seq)-1; i++ {
+		c := seq[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if n > 1<<20 {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n == 0 {
+		return 1, true
+	}
+	return n, true
+}
+
+// StripExpanded removes all ANSI escape sequences and internal markers from s
+// while expanding CSI CUF (\x1b[<n>C) advances into spaces so byte/column
+// offsets match visual terminal columns.
+func StripExpanded(s string) string {
+	if s == "" || isPlainASCII(s) {
+		return s
+	}
+	if !strings.Contains(s, "\x1b[") || sumCUF(s) == 0 {
+		return Strip(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	var state byte
+	rest := s
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				b.WriteString(strings.Repeat(" ", cuf))
+			}
+			continue
+		}
+		b.WriteString(seq)
+	}
+	return b.String()
+}
+
+func sumCUF(s string) int {
+	total := 0
+	for i := 0; i < len(s); {
+		idx := strings.Index(s[i:], "\x1b[")
+		if idx < 0 {
+			break
+		}
+		start := i + idx
+		j := start + 2
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		if j < len(s) && s[j] == 'C' {
+			if n, ok := parseCUF(s[start : j+1]); ok {
+				total += n
+			}
+			i = j + 1
+		} else {
+			i = start + 2
+		}
+	}
+	return total
+}
+
 func fastASCIIWidth(s string) (int, bool) {
 	w := 0
 	for i := 0; i < len(s); {
@@ -94,6 +173,11 @@ func fastASCIIWidth(s string) (int, bool) {
 				}
 				if j >= len(s) {
 					return 0, false
+				}
+				if s[j] == 'C' {
+					if cuf, ok := parseCUF(s[i : j+1]); ok {
+						w += cuf
+					}
 				}
 				i = j + 1
 				continue
@@ -128,7 +212,7 @@ func Width(s string) int {
 	if w, ok := fastASCIIWidth(s); ok {
 		return w
 	}
-	return xansi.StringWidth(StripMarkers(s))
+	return xansi.StringWidth(StripMarkers(s)) + sumCUF(s)
 }
 
 // Strip removes all ANSI escape sequences and internal markers from s.
@@ -157,6 +241,13 @@ func Truncate(s string, maxWidth int, tail string) string {
 	}
 	if Width(s) <= maxWidth {
 		return s
+	}
+	if sumCUF(s) > 0 {
+		tailW := Width(tail)
+		if tailW >= maxWidth {
+			return Slice(tail, 0, maxWidth)
+		}
+		return Slice(s, 0, maxWidth-tailW) + SegmentReset + tail
 	}
 	return xansi.Truncate(s, maxWidth, tail)
 }
@@ -194,6 +285,25 @@ func Slice(s string, startCol, endCol int) string {
 		rest = rest[n:]
 
 		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				nextCol := col + cuf
+				lo := max(col, startCol)
+				hi := min(nextCol, endCol)
+				if lo < hi {
+					if !emitted && len(activeSGR) > 0 {
+						for _, st := range activeSGR {
+							b.WriteString(st)
+						}
+						activeSGR = activeSGR[:0]
+					}
+					emitted = true
+					b.WriteString("\x1b[")
+					b.WriteString(strconv.Itoa(hi - lo))
+					b.WriteByte('C')
+				}
+				col = nextCol
+				continue
+			}
 			// Preserve CursorMarker within [startCol, endCol] so overlays and
 			// boxes keep IME cursor positions intact until ExtractCursor runs.
 			if seq == CursorMarker || seq == SoftCursorStart || seq == SoftCursorEnd {
@@ -445,6 +555,18 @@ func Highlight(line string, startCol, endCol int, stylePrefix string) string {
 		rest = rest[n:]
 
 		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				if inHighlight {
+					b.WriteString(SegmentReset)
+					for _, st := range activeStyles {
+						b.WriteString(st)
+					}
+					inHighlight = false
+				}
+				b.WriteString(seq)
+				col += cuf
+				continue
+			}
 			if isSGRReset(seq) {
 				activeStyles = activeStyles[:0]
 			} else if isStyleSeq(seq) {
@@ -508,6 +630,9 @@ func ExtractRange(line string, startCol, endCol int) string {
 		state = nextState
 		rest = rest[n:]
 		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				col += cuf
+			}
 			continue
 		}
 		if col+w > startCol && col < endCol {
@@ -565,6 +690,13 @@ func LinkAt(line string, col int) string {
 		state = nextState
 		rest = rest[n:]
 		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				curCol += cuf
+				if curCol > col {
+					break
+				}
+				continue
+			}
 			if strings.HasPrefix(seq, "\x1b]8;") {
 				activeURL = parseOSC8URL(seq)
 			}

@@ -261,6 +261,8 @@ func (r *inlineRenderer) render(
 		return renderResult{overlays: overlayLayouts}
 	}
 
+	firstChanged, lastChanged = expandDirectImageRange(lines, firstChanged, lastChanged)
+
 	// If any changed row sits above the current visible viewport, full redraw.
 	if firstChanged < r.prevViewportTop {
 		fullRender(true)

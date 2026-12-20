@@ -79,7 +79,7 @@ func (s *searchState) rebuild(doc docView, sv *ScrollView) {
 	n := doc.Len()
 	for row := 0; row < n; row++ {
 		raw := doc.Row(row)
-		plain := ansi.Strip(raw)
+		plain := ansi.StripExpanded(raw)
 		lower := strings.ToLower(plain)
 		if !strings.Contains(lower, q) {
 			continue
