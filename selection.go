@@ -72,7 +72,7 @@ func (s *selectionState) startPress(pt docPoint, doc docView, now time.Time) {
 	case 2:
 		s.granularity = selectWord
 		if pt.Row >= 0 && pt.Row < docLen {
-			lo, hi := wordBoundsAt(ansi.Strip(doc.Row(pt.Row)), pt.Col)
+			lo, hi := wordBoundsAt(ansi.StripExpanded(doc.Row(pt.Row)), pt.Col)
 			s.anchor = docPoint{Row: pt.Row, Col: lo}
 			s.focus = docPoint{Row: pt.Row, Col: hi}
 			s.active = hi > lo
@@ -118,7 +118,7 @@ func (s *selectionState) dragTo(pt docPoint, doc docView) {
 		s.active = true
 	case selectWord:
 		if pt.Row >= 0 && pt.Row < docLen {
-			lo, hi := wordBoundsAt(ansi.Strip(doc.Row(pt.Row)), pt.Col)
+			lo, hi := wordBoundsAt(ansi.StripExpanded(doc.Row(pt.Row)), pt.Col)
 			if pointBefore(pt, s.anchor) {
 				s.focus = docPoint{Row: pt.Row, Col: lo}
 			} else {

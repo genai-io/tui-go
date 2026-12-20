@@ -85,12 +85,44 @@ func parseCUF(seq string) (int, bool) {
 		if c < '0' || c > '9' {
 			return 0, false
 		}
+		if n > 1<<20 {
+			return 0, false
+		}
 		n = n*10 + int(c-'0')
 	}
-	if n <= 0 {
-		return 0, false
+	if n == 0 {
+		return 1, true
 	}
 	return n, true
+}
+
+// StripExpanded removes all ANSI escape sequences and internal markers from s
+// while expanding CSI CUF (\x1b[<n>C) advances into spaces so byte/column
+// offsets match visual terminal columns.
+func StripExpanded(s string) string {
+	if s == "" || isPlainASCII(s) {
+		return s
+	}
+	if !strings.Contains(s, "\x1b[") || sumCUF(s) == 0 {
+		return Strip(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	var state byte
+	rest := s
+	for len(rest) > 0 {
+		seq, w, n, nextState := xansi.DecodeSequence(rest, state, nil)
+		state = nextState
+		rest = rest[n:]
+		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				b.WriteString(strings.Repeat(" ", cuf))
+			}
+			continue
+		}
+		b.WriteString(seq)
+	}
+	return b.String()
 }
 
 func sumCUF(s string) int {
@@ -270,9 +302,6 @@ func Slice(s string, startCol, endCol int) string {
 					b.WriteByte('C')
 				}
 				col = nextCol
-				if col >= endCol {
-					break
-				}
 				continue
 			}
 			// Preserve CursorMarker within [startCol, endCol] so overlays and
@@ -661,6 +690,13 @@ func LinkAt(line string, col int) string {
 		state = nextState
 		rest = rest[n:]
 		if w == 0 {
+			if cuf, ok := parseCUF(seq); ok {
+				curCol += cuf
+				if curCol > col {
+					break
+				}
+				continue
+			}
 			if strings.HasPrefix(seq, "\x1b]8;") {
 				activeURL = parseOSC8URL(seq)
 			}

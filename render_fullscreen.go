@@ -195,16 +195,29 @@ func (r *fullscreenRenderer) render(
 	}
 
 	var numBuf [32]byte
+	var deferredKitty []int
 	for row := 0; row < h; row++ {
 		line := r.nextScreen[row]
-		forceKitty := clearDirectKitty && strings.Contains(line, "\x1b_G")
+		isKittyAnchor := strings.Contains(line, "\x1b_G")
+		forceKitty := clearDirectKitty && isKittyAnchor
 		if !dirty[row] && !forceKitty {
+			continue
+		}
+		if isKittyAnchor {
+			deferredKitty = append(deferredKitty, row)
 			continue
 		}
 		r.frameBuf.WriteString("\x1b[")
 		r.frameBuf.Write(strconv.AppendInt(numBuf[:0], int64(row+1), 10))
 		r.frameBuf.WriteString(";1H\x1b[2K")
 		r.frameBuf.WriteString(line)
+		r.frameBuf.WriteString(ansi.SegmentReset)
+	}
+	for _, row := range deferredKitty {
+		r.frameBuf.WriteString("\x1b[")
+		r.frameBuf.Write(strconv.AppendInt(numBuf[:0], int64(row+1), 10))
+		r.frameBuf.WriteString(";1H\x1b[2K")
+		r.frameBuf.WriteString(r.nextScreen[row])
 		r.frameBuf.WriteString(ansi.SegmentReset)
 	}
 

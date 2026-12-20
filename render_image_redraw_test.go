@@ -88,10 +88,15 @@ func TestFullscreenPartialRedrawReemitsKittyDirectAnchor(t *testing.T) {
 	r.render(ct, comp, nil, RenderContext{}, renderOptions{})
 
 	out := ct.buf.String()
-	if !strings.Contains(out, "/new/path") {
+	pathIdx := strings.Index(out, "/new/path")
+	kittyIdx := strings.Index(out, "\x1b_Ga=T")
+	if pathIdx < 0 {
 		t.Fatalf("expected updated middle row in output, got %q", out)
 	}
-	if !strings.Contains(out, "\x1b_Ga=T") {
+	if kittyIdx < 0 {
 		t.Fatalf("expected Kitty direct anchor row to be re-emitted on partial redraw of middle row, got %q", out)
+	}
+	if kittyIdx < pathIdx {
+		t.Fatalf("expected Kitty direct anchor to be emitted after middle-row clear/update, got %q", out)
 	}
 }
