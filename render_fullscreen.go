@@ -150,11 +150,31 @@ func (r *fullscreenRenderer) render(
 
 	fullRedraw := len(r.prevScreen) == 0 || r.prevWidth != w || r.prevHeight != h
 
+	dirty := make([]bool, h)
+	for row := 0; row < h; row++ {
+		dirty[row] = fullRedraw || row >= len(r.prevScreen) || r.nextScreen[row] != r.prevScreen[row]
+	}
+
 	clearDirectKitty := false
 	for row := 0; row < len(r.prevScreen); row++ {
 		if strings.Contains(r.prevScreen[row], "\x1b_G") {
 			if fullRedraw || row >= h || r.nextScreen[row] != r.prevScreen[row] {
 				clearDirectKitty = true
+				break
+			}
+		}
+	}
+	for row := 0; row < h; row++ {
+		top, bottom, isKitty, ok := directImageSpan(r.nextScreen[row], row, h)
+		if !ok {
+			continue
+		}
+		for r2 := top; r2 <= bottom; r2++ {
+			if dirty[r2] {
+				dirty[row] = true
+				if isKitty {
+					clearDirectKitty = true
+				}
 				break
 			}
 		}
@@ -178,7 +198,7 @@ func (r *fullscreenRenderer) render(
 	for row := 0; row < h; row++ {
 		line := r.nextScreen[row]
 		forceKitty := clearDirectKitty && strings.Contains(line, "\x1b_G")
-		if !fullRedraw && !forceKitty && row < len(r.prevScreen) && line == r.prevScreen[row] {
+		if !dirty[row] && !forceKitty {
 			continue
 		}
 		r.frameBuf.WriteString("\x1b[")
@@ -234,4 +254,56 @@ func clampITerm2Line(line string, row int) string {
 		return ansi.StripImageSequences(line)
 	}
 	return line
+}
+
+func directImageSpan(line string, row, height int) (top, bottom int, isKitty bool, ok bool) {
+	if idx := strings.Index(line, "\x1b_G"); idx >= 0 {
+		rows := 1
+		if rIdx := strings.Index(line[idx:], ",r="); rIdx >= 0 {
+			j := idx + rIdx + 3
+			n := 0
+			for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+				n = n*10 + int(line[j]-'0')
+				j++
+			}
+			if n > 0 {
+				rows = n
+			}
+		}
+		return row, min(height-1, row+rows-1), true, true
+	}
+	if idx := strings.Index(line, "\x1b]1337;File="); idx >= 0 {
+		up := 0
+		if strings.HasPrefix(line, "\x1b[") {
+			j := 2
+			n := 0
+			for j < idx && line[j] >= '0' && line[j] <= '9' {
+				n = n*10 + int(line[j]-'0')
+				j++
+			}
+			if j < idx && line[j] == 'A' && n > 0 {
+				up = n
+			}
+		}
+		return max(0, row-up), row, false, true
+	}
+	return 0, 0, false, false
+}
+
+func expandDirectImageRange(lines []string, firstChanged, lastChanged int) (int, int) {
+	for row, line := range lines {
+		top, bottom, _, ok := directImageSpan(line, row, len(lines))
+		if !ok {
+			continue
+		}
+		if top <= lastChanged && bottom >= firstChanged {
+			if top < firstChanged {
+				firstChanged = top
+			}
+			if bottom > lastChanged {
+				lastChanged = bottom
+			}
+		}
+	}
+	return firstChanged, lastChanged
 }
