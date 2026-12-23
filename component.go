@@ -89,6 +89,13 @@ type MouseHandler interface {
 	HandleMouse(e MouseEvent) MouseResult
 }
 
+// ClickHandler is implemented by components inside a scrollable List that react
+// to clean non-drag left clicks on release without interfering with drag,
+// double-click, or triple-click text selection. Returning true triggers a render.
+type ClickHandler interface {
+	HandleClick(e MouseEvent) bool
+}
+
 // Focusable is implemented by components that track focus and emit
 // ansi.CursorMarker at their cursor position when focused.
 type Focusable interface {

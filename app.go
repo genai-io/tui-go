@@ -61,19 +61,21 @@ type App struct {
 	onCopy         func(string)
 	onOpenURL      func(string)
 
-	root             Component
-	focused          Component
-	overlays         []*overlayEntry
-	focusOrderSeq    uint64
-	keyBindings      []keyBinding
-	keyListeners     []KeyListener
-	mouseCapture     Component
-	mouseCaptureRect Rect
-	scrollbarDrag    *scrollbarDragState
-	wheel            wheelAccelerator
-	selection        selectionState
-	search           searchState
-	pressedURL       string
+	root               Component
+	focused            Component
+	overlays           []*overlayEntry
+	focusOrderSeq      uint64
+	keyBindings        []keyBinding
+	keyListeners       []KeyListener
+	mouseCapture       Component
+	mouseCaptureRect   Rect
+	scrollbarDrag      *scrollbarDragState
+	wheel              wheelAccelerator
+	selection          selectionState
+	search             searchState
+	pressedURL         string
+	pressedDocPoint    docPoint
+	hasPressedDocPoint bool
 
 	lastFrame    *LayoutFrame
 	lastOverlays []overlayLayout
@@ -780,6 +782,8 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 		}
 		if ev.Type == MouseRelease {
 			a.selection.endDrag()
+			pressedPt, hadPressed := a.pressedDocPoint, a.hasPressedDocPoint
+			a.hasPressedDocPoint = false
 			if a.pressedURL != "" && !a.selection.active && a.onOpenURL != nil {
 				url := a.pressedURL
 				a.pressedURL = ""
@@ -787,6 +791,16 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 				return
 			}
 			a.pressedURL = ""
+			if !a.selection.active && a.selection.granularity == selectChar && hadPressed {
+				if relPt, ok := a.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok && relPt == pressedPt {
+					if a.dispatchDocumentClick(ev, relPt) {
+						a.selection.lastClickAt = time.Time{}
+						a.selection.clickCount = 0
+						a.RequestRender()
+						return
+					}
+				}
+			}
 			if a.copyOnSelect && a.selection.active {
 				a.CopySelection()
 			}
@@ -912,6 +926,8 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 		if pt, ok := a.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok {
 			doc := a.primaryDoc()
 			a.pressedURL = ""
+			a.pressedDocPoint = pt
+			a.hasPressedDocPoint = true
 			if pt.Row >= 0 && pt.Row < doc.Len() {
 				a.pressedURL = ansi.LinkAt(doc.Row(pt.Row), pt.Col)
 			}
@@ -919,6 +935,7 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 			a.RequestRepaint()
 			return
 		}
+		a.hasPressedDocPoint = false
 		if a.selection.active {
 			a.ClearSelection()
 		}
@@ -935,6 +952,28 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 			}
 		}
 	}
+}
+
+func (a *App) dispatchDocumentClick(ev MouseEvent, pt docPoint) bool {
+	doc := a.primaryDoc()
+	list, ok := doc.source.(*List)
+	if !ok {
+		return false
+	}
+	comp, localY, height, ok := list.ChildAtRow(doc.ctx, doc.width, pt.Row)
+	if !ok {
+		return false
+	}
+	ch, ok := comp.(ClickHandler)
+	if !ok {
+		return false
+	}
+	local := ev
+	local.X = pt.Col
+	local.Y = localY
+	local.Width = doc.width
+	local.Height = height
+	return ch.HandleClick(local)
 }
 
 func (a *App) screenToDocPoint(screenX, screenY int) (docPoint, bool) {
