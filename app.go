@@ -61,21 +61,18 @@ type App struct {
 	onCopy         func(string)
 	onOpenURL      func(string)
 
-	root               Component
-	focused            Component
-	overlays           []*overlayEntry
-	focusOrderSeq      uint64
-	keyBindings        []keyBinding
-	keyListeners       []KeyListener
-	mouseCapture       Component
-	mouseCaptureRect   Rect
-	scrollbarDrag      *scrollbarDragState
-	wheel              wheelAccelerator
-	selection          selectionState
-	search             searchState
-	pressedURL         string
-	pressedDocPoint    docPoint
-	hasPressedDocPoint bool
+	root          Component
+	focused       Component
+	overlays      []*overlayEntry
+	focusOrderSeq uint64
+	keyBindings   []keyBinding
+	keyListeners  []KeyListener
+	mouseCapture  *mouseCaptureState
+	scrollbarDrag *scrollbarDragState
+	pendingClick  *docClickState
+	wheel         wheelAccelerator
+	selection     selectionState
+	search        searchState
 
 	lastFrame    *LayoutFrame
 	lastOverlays []overlayLayout
@@ -782,22 +779,20 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 		}
 		if ev.Type == MouseRelease {
 			a.selection.endDrag()
-			pressedPt, hadPressed := a.pressedDocPoint, a.hasPressedDocPoint
-			a.hasPressedDocPoint = false
-			if a.pressedURL != "" && !a.selection.active && a.onOpenURL != nil {
-				url := a.pressedURL
-				a.pressedURL = ""
-				a.onOpenURL(url)
-				return
-			}
-			a.pressedURL = ""
-			if !a.selection.active && a.selection.granularity == selectChar && hadPressed {
-				if relPt, ok := a.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok && relPt == pressedPt {
-					if a.dispatchDocumentClick(ev, relPt) {
-						a.selection.lastClickAt = time.Time{}
-						a.selection.clickCount = 0
-						a.RequestRender()
-						return
+			click := a.pendingClick
+			a.pendingClick = nil
+			if click != nil && !a.selection.active {
+				if click.url != "" && a.onOpenURL != nil {
+					a.onOpenURL(click.url)
+					return
+				}
+				if a.selection.granularity == selectChar {
+					if releasePt, ok := a.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok && releasePt == click.point {
+						if a.dispatchDocumentClick(ev, releasePt) {
+							a.selection.resetMultiClick()
+							a.RequestRender()
+							return
+						}
 					}
 				}
 			}
@@ -811,11 +806,11 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 
 	if a.mouseCapture != nil {
 		local := ev
-		local.X = ev.ScreenX - a.mouseCaptureRect.X
-		local.Y = ev.ScreenY - a.mouseCaptureRect.Y
-		local.Width = a.mouseCaptureRect.Width
-		local.Height = a.mouseCaptureRect.Height
-		if mh, ok := a.mouseCapture.(MouseHandler); ok {
+		local.X = ev.ScreenX - a.mouseCapture.rect.X
+		local.Y = ev.ScreenY - a.mouseCapture.rect.Y
+		local.Width = a.mouseCapture.rect.Width
+		local.Height = a.mouseCapture.rect.Height
+		if mh, ok := a.mouseCapture.comp.(MouseHandler); ok {
 			res := mh.HandleMouse(local)
 			if res.Handled {
 				a.RequestRender()
@@ -844,8 +839,7 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 				a.focusOverlay(ol.entry)
 			}
 			if res.Capture && ev.Type == MousePress {
-				a.mouseCapture = ol.entry.comp
-				a.mouseCaptureRect = rect
+				a.mouseCapture = &mouseCaptureState{comp: ol.entry.comp, rect: rect}
 			}
 			if res.Handled || res.Focus || res.Capture {
 				a.RequestRender()
@@ -913,8 +907,7 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 					a.SetFocus(box.Component)
 				}
 				if res.Capture && ev.Type == MousePress {
-					a.mouseCapture = box.Component
-					a.mouseCaptureRect = box.Rect
+					a.mouseCapture = &mouseCaptureState{comp: box.Component, rect: box.Rect}
 				}
 				a.RequestRender()
 				return
@@ -925,17 +918,16 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 	if ev.Type == MousePress && ev.Button == MouseLeft {
 		if pt, ok := a.screenToDocPoint(ev.ScreenX, ev.ScreenY); ok {
 			doc := a.primaryDoc()
-			a.pressedURL = ""
-			a.pressedDocPoint = pt
-			a.hasPressedDocPoint = true
+			var url string
 			if pt.Row >= 0 && pt.Row < doc.Len() {
-				a.pressedURL = ansi.LinkAt(doc.Row(pt.Row), pt.Col)
+				url = ansi.LinkAt(doc.Row(pt.Row), pt.Col)
 			}
+			a.pendingClick = &docClickState{point: pt, url: url}
 			a.selection.startPress(pt, doc, time.Now())
 			a.RequestRepaint()
 			return
 		}
-		a.hasPressedDocPoint = false
+		a.pendingClick = nil
 		if a.selection.active {
 			a.ClearSelection()
 		}
@@ -952,6 +944,16 @@ func (a *App) dispatchMouse(ev MouseEvent) {
 			}
 		}
 	}
+}
+
+type mouseCaptureState struct {
+	comp Component
+	rect Rect
+}
+
+type docClickState struct {
+	point docPoint
+	url   string
 }
 
 func (a *App) dispatchDocumentClick(ev MouseEvent, pt docPoint) bool {

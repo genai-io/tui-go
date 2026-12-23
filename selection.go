@@ -49,6 +49,11 @@ func (s *selectionState) clear() {
 	s.dragging = false
 }
 
+func (s *selectionState) resetMultiClick() {
+	s.lastClickAt = time.Time{}
+	s.clickCount = 0
+}
+
 func (s *selectionState) ordered() (start, end docPoint) {
 	if pointBefore(s.focus, s.anchor) {
 		return s.focus, s.anchor
