@@ -248,6 +248,21 @@ func (l *List) RowAt(ctx RenderContext, width, row int) string {
 	return l.childRows[idx][row-l.offsets[idx]]
 }
 
+// ChildAtRow returns the child component owning document row, together with the
+// local row offset inside that child and its rendered row height.
+func (l *List) ChildAtRow(ctx RenderContext, width, row int) (comp Component, localY, height int, ok bool) {
+	l.sync(ctx, width)
+	total := l.offsets[len(l.children)]
+	if row < 0 || row >= total {
+		return nil, 0, 0, false
+	}
+	idx := l.findChildIndex(row)
+	if idx >= len(l.children) {
+		return nil, 0, 0, false
+	}
+	return l.children[idx], row - l.offsets[idx], len(l.childRows[idx]), true
+}
+
 // SliceRows appends rendered rows in [start, end) into dst[:0] in O(log N + viewport).
 func (l *List) SliceRows(ctx RenderContext, width, start, end int, dst []string) []string {
 	l.sync(ctx, width)
